@@ -380,7 +380,12 @@ function openChannel() {
       schedule(70, true); // Catch changes between the initial GET and subscription.
       return;
     }
-    if (msg.event === 'system' && msg.payload?.status === 'error') { retryChannel(); return; }
+    if (msg.event === 'system') {
+      if (msg.payload?.status === 'error') retryChannel();
+      // Postgres replication can become ready after the Phoenix channel joins.
+      if (msg.payload?.status === 'ok' && msg.payload?.extension === 'postgres_changes') schedule(0, true);
+      return;
+    }
     const data = msg.payload?.data;
     if (ch.joined && msg.event === 'postgres_changes' && data?.schema === 'public' &&
         data.table === 'account_wallet_heads' && ['UPDATE','INSERT'].includes(data.type) &&
