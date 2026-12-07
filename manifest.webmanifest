@@ -1,0 +1,19 @@
+{
+  "id": "./",
+  "name": "Копейка — личные финансы",
+  "short_name": "Копейка",
+  "description": "Доходы, расходы и отчёты по личным финансам.",
+  "lang": "ru",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f6fa",
+  "theme_color": "#f6f6fa",
+  "categories": ["finance"],
+  "icons": [
+    { "src": "./app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./app-icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
