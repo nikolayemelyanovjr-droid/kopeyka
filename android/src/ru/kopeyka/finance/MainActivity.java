@@ -1,6 +1,8 @@
 package ru.kopeyka.finance;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.res.AssetManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -11,14 +13,21 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private static final String HOST = "appassets.androidplatform.net";
+    private static final String API_HOST = "api.github.com";
+    private static final String CONTENT_POLICY = "default-src 'self'; script-src 'self'; "
+        + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://"
+        + API_HOST + "; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     private static final String HOME_URL = "https://" + HOST + "/index.html";
     private WebView web;
 
@@ -72,19 +81,47 @@ public final class MainActivity extends Activity {
             this.assets = assets;
         }
 
-        private static boolean local(Uri uri) {
-            return "https".equals(uri.getScheme()) && HOST.equals(uri.getAuthority());
+        private static boolean hasOrigin(Uri uri, String host) {
+            return "https".equals(uri.getScheme()) && host.equals(uri.getEncodedAuthority());
         }
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            return !local(request.getUrl());
+            Uri uri = request.getUrl();
+            if (hasOrigin(uri, HOST)) return false;
+            if (request.isForMainFrame() && request.hasGesture() && !request.isRedirect()
+                    && isGitHubSetupLink(uri)) {
+                Intent browser = new Intent(Intent.ACTION_VIEW, uri);
+                browser.addCategory(Intent.CATEGORY_BROWSABLE);
+                browser.setSelector(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER));
+                try {
+                    view.getContext().startActivity(browser);
+                } catch (ActivityNotFoundException | SecurityException error) {
+                    Toast.makeText(view.getContext(),
+                        "Не удалось открыть ссылку GitHub. Проверьте, что на телефоне установлен браузер.",
+                        Toast.LENGTH_LONG).show();
+                }
+            }
+            return true;
+        }
+
+        private static boolean isGitHubSetupLink(Uri uri) {
+            if (!hasOrigin(uri, "github.com") || uri.getEncodedFragment() != null) return false;
+            String path = uri.getEncodedPath();
+            if ("/settings/personal-access-tokens/new".equals(path)) return true;
+            if ("/new".equals(path)) return "name=kopeyka-sync-private".equals(uri.getEncodedQuery());
+            return "/nikolayemelyanovjr-droid/kopeyka-sync-private".equals(path)
+                && uri.getEncodedQuery() == null;
         }
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
-            if (!local(uri) || !"GET".equals(request.getMethod())) return missing();
+            if (!request.isForMainFrame() && hasOrigin(uri, API_HOST)) {
+                // The page's CSP limits this host to connections. Let WebView enforce CORS.
+                return null;
+            }
+            if (!hasOrigin(uri, HOST) || !"GET".equals(request.getMethod())) return missing();
             String path = uri.getPath();
             if (path == null || !path.startsWith("/") || path.contains("..") || path.contains("\\")) {
                 return missing();
@@ -94,8 +131,10 @@ public final class MainActivity extends Activity {
                 InputStream data = assets.open("site/" + file, AssetManager.ACCESS_STREAMING);
                 String type = contentType(file);
                 String encoding = type.startsWith("text/") || type.contains("json") ? "UTF-8" : null;
-                return new WebResourceResponse(type, encoding, 200, "OK",
-                    Collections.singletonMap("Cache-Control", "no-cache"), data);
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Cache-Control", "no-cache");
+                if (type.equals("text/html")) headers.put("Content-Security-Policy", CONTENT_POLICY);
+                return new WebResourceResponse(type, encoding, 200, "OK", headers, data);
             } catch (IOException error) {
                 return missing();
             }

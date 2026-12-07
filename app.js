@@ -4,6 +4,8 @@ import { renderBalanceChart } from './charts.js';
 import { openTransaction, renderHistory, renderRows } from './transactions.js';
 import { renderReports } from './reports.js';
 import { recordUsage } from './usage.js';
+import { mountSyncPanel } from './sync-panel.js';
+import { getSyncStatus } from './sync-cloud.js';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#primary-nav');
@@ -14,7 +16,11 @@ const pages = {
   reports: ['Отчёты', 'chart-no-axes-column-increasing'],
 };
 const periods = { day: 'День', week: 'Неделя', month: 'Месяц', year: 'Год' };
-const state = { transactions: getTransactions(), period: 'month', anchor: new Date() };
+function visibleTransactions() {
+  const records = getTransactions();
+  return getSyncStatus().connected ? records.filter(item => !item.id.startsWith('demo-')) : records;
+}
+const state = { transactions: visibleTransactions(), period: 'month', anchor: new Date() };
 const todayFormat = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const phoneDateFormat = new Intl.DateTimeFormat('ru-RU', { weekday: 'short', day: 'numeric', month: 'long' });
 const uppercaseFirst = text => text[0].toUpperCase() + text.slice(1);
@@ -41,21 +47,32 @@ function tell(message) {
 }
 
 function edit(transaction = null) {
+  function currentRecords() {
+    const records = getTransactions();
+    if (transaction) {
+      const latest = records.find(item => item.id === transaction.id);
+      if (!latest || Object.keys(transaction).some(key => latest[key] !== transaction[key])) {
+        const message = latest ? 'Операция изменилась. Откройте её заново, чтобы увидеть актуальные данные.' : 'Операция уже удалена. Закройте форму, чтобы вернуться к списку.';
+        throw new DOMException(message, 'InvalidStateError');
+      }
+    }
+    return records;
+  }
   openTransaction({
     transaction,
     onSave(record) {
-      const records = getTransactions().filter(item => item.id !== record.id);
+      const records = currentRecords().filter(item => item.id !== record.id);
       if (transaction?.id.startsWith('demo-')) record.id = 'entry-' + record.id.slice(5);
       saveTransactions([record, ...records]);
       recordUsage(transaction ? 'edit_save' : record.type === 'income' ? 'save_income' : 'save_expense');
-      state.transactions = getTransactions();
+      state.transactions = visibleTransactions();
       state.anchor = new Date(record.date + 'T12:00:00');
       render();
       tell(transaction ? 'Изменения сохранены' : 'Операция добавлена');
     },
     onDelete(id) {
-      saveTransactions(getTransactions().filter(item => item.id !== id));
-      state.transactions = getTransactions();
+      saveTransactions(currentRecords().filter(item => item.id !== id));
+      state.transactions = visibleTransactions();
       render();
       tell('Операция удалена');
     },
@@ -301,7 +318,7 @@ document.querySelector('#demo-control').onclick = () => {
   dialog.querySelector('#remove-demo').onclick = () => {
     try {
       saveTransactions(getTransactions().filter(item => !item.id.startsWith('demo-')));
-      state.transactions = getTransactions();
+      state.transactions = visibleTransactions();
       dialog.close(); render(); tell('Демоданные удалены');
     } catch { dialog.close(); tell('Не удалось сохранить изменения на устройстве'); }
   };
@@ -325,14 +342,28 @@ function showPage() {
     recordUsage('page_' + page);
   }
 }
-window.addEventListener('hashchange', () => { showPage(); window.scrollTo(0, 0); });
+function handleRoute() {
+  if (location.hash === '#sync') {
+    history.replaceState(null, '', '#overview');
+    showPage();
+    openSync();
+  } else {
+    showPage();
+  }
+  window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', handleRoute);
+window.addEventListener('kopeyka:sync-applied', () => {
+  state.transactions = visibleTransactions();
+  render();
+});
 window.addEventListener('storage', event => {
   if (!event.key || isCategoryStorageKey(event.key)) {
     refreshCategories();
     window.dispatchEvent(new Event('kopeyka:categories-changed'));
   }
   if (!event.key || event.key === 'kopeyka.transactions.v1') {
-    state.transactions = getTransactions();
+    state.transactions = visibleTransactions();
     render();
   }
 });
@@ -348,17 +379,36 @@ const download = document.querySelector('#android-download');
 download.hidden = isAndroidApp;
 download.innerHTML = icon('smartphone', 17) + '<span>Скачать для Android</span>';
 document.querySelector('#phone-download').hidden = isAndroidApp;
-document.querySelector('.account-icon').innerHTML = icon('wallet',20);
+const syncButton = document.querySelector('#sync-open');
+const openSync = mountSyncPanel(syncButton);
+syncButton.querySelector('.account-icon').innerHTML = icon('arrow-left-right', 20);
+let walletConnected = getSyncStatus().connected;
+function showSyncStatus() {
+  const { connected, phase } = getSyncStatus();
+  const labels = { pending: 'Ожидает отправки', syncing: 'Обмен данными', ok: 'Синхронизировано', offline: 'Нет сети', error: 'Проверьте подключение' };
+  const label = connected ? (labels[phase] || 'Подключено') : 'На этом устройстве';
+  syncButton.dataset.phase = connected ? phase : 'off';
+  syncButton.querySelector('#sync-state').textContent = label;
+  syncButton.title = 'Синхронизация · ' + label;
+  if (walletConnected !== connected) {
+    walletConnected = connected;
+    state.transactions = visibleTransactions();
+    render();
+  }
+}
+window.addEventListener('kopeyka:sync-status', showSyncStatus);
+showSyncStatus();
 const phoneLayout = matchMedia('(max-width: 760px)');
 const newAction = document.querySelector('#new-transaction');
 const periodSlot = document.querySelector('#period-slot');
 function positionControls() {
   document.querySelector(phoneLayout.matches ? '#phone-action' : '#wide-action').append(newAction);
   document.querySelector(phoneLayout.matches ? '#phone-tools' : '.page-tools').append(periodSlot);
+  document.querySelector(phoneLayout.matches ? '#phone-sync' : '#wide-sync').append(syncButton);
 }
 phoneLayout.addEventListener('change', positionControls);
 positionControls();
-showPage();
+handleRoute();
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }

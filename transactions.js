@@ -451,8 +451,8 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
     try {
       await onSave(item);
       dialog.close();
-    } catch {
-      error.textContent = 'Не удалось сохранить запись. Попробуйте ещё раз.';
+    } catch (failure) {
+      error.textContent = failure.name === 'InvalidStateError' ? failure.message : 'Не удалось сохранить запись. Попробуйте ещё раз.';
       submit.disabled = false;
     }
   });
@@ -486,8 +486,8 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
         try {
           await onDelete(transaction.id);
           dialog.close();
-        } catch {
-          summary.textContent = 'Не удалось удалить запись. Попробуйте ещё раз.';
+        } catch (failure) {
+          summary.textContent = failure.name === 'InvalidStateError' ? failure.message : 'Не удалось удалить запись. Попробуйте ещё раз.';
           commit.disabled = false;
         }
       });

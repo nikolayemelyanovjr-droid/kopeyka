@@ -12,7 +12,18 @@ const builtInCategories = [
   { id: "other-income", name: "Другое", type: "income", icon: "coins", color: "#b9b9c7" }
 ];
 
-const storageKey = "kopeyka.transactions.v1";
+export const transactionStorageKey = "kopeyka.transactions.v1";
+const storageKey = transactionStorageKey;
+let recordSyncedEdit;
+let lastReadTransactions;
+
+export function observeFinanceWrites(recorder) {
+  recordSyncedEdit = recorder;
+}
+
+function financeChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("kopeyka:finance-changed"));
+}
 export const categoriesStorageKey = "kopeyka.category.v1.";
 export const categories = [...builtInCategories];
 const categoryById = new Map(categories.map(category => [category.id, category]));
@@ -35,6 +46,30 @@ function buildCategory(type, name) {
   const id = "user-" + type + "-" + codePoints.map(code => code.toString(36)).join("-");
   const colorIndex = codePoints.reduce((value, code) => (value * 31 + code) % 7, 0);
   return { id, name: displayName, type, icon: type === "income" ? "banknote" : "tag", color: builtInCategories[colorIndex].color };
+}
+
+export function checkedSyncCategory(id, data) {
+  const category = buildCategory(data?.type, data?.name);
+  if (category.id !== id) throw new Error("Идентификатор категории не соответствует её названию.");
+  return { type: category.type, name: category.name };
+}
+
+export function builtInCategoryType(id) {
+  return builtInCategories.find(item => item.id === id)?.type;
+}
+
+export function materializeSyncCategories(records) {
+  let changed = false;
+  for (const [id, raw] of Object.entries(records)) {
+    const category = checkedSyncCategory(id, raw);
+    const value = JSON.stringify(category);
+    if (localStorage.getItem(categoriesStorageKey + id) !== value) {
+      localStorage.setItem(categoriesStorageKey + id, value);
+      changed = true;
+    }
+  }
+  refreshCategories();
+  return changed;
 }
 
 export function isCategoryStorageKey(key) {
@@ -99,6 +134,7 @@ export function createCategory(type, name) {
   if (exists) throw new Error("Категория с таким названием уже есть.");
   refreshCategories();
   if (typeof window !== "undefined") window.dispatchEvent(new Event("kopeyka:categories-changed"));
+  financeChanged();
   return category;
 }
 
@@ -242,18 +278,39 @@ function normalize(entry) {
   return {
     id: entry.id, type: entry.type, amount: Math.round(amount * 100) / 100,
     category: getCategoryById(entry.category)?.type === entry.type ? entry.category : `other-${entry.type}`,
-    date: entry.date, time: /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(entry.time) ? entry.time : "00:00",
+    date: entry.date, time: typeof entry.time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(entry.time) ? entry.time : "00:00",
     note: typeof entry.note === "string" ? entry.note : ""
   };
 }
 
-export function saveTransactions(list) {
+function writeTransactions(list, notify) {
   if (!Array.isArray(list)) throw new TypeError("Некорректный список операций");
   const entries = list.map(normalize);
   if (entries.some(entry => !entry) || new Set(entries.map(entry => entry.id)).size !== entries.length) {
     throw new TypeError("Проверьте сумму и дату операции");
   }
+  const journal = notify && recordSyncedEdit && localStorage.getItem("kopeyka.sync.connection.v1") !== null;
+  const previous = journal ? lastReadTransactions || getStoredTransactionsForJournal() : null;
   localStorage.setItem(storageKey, JSON.stringify(entries));
+  lastReadTransactions = entries;
+  if (journal) {
+    // The previous projection also lets the next capture recover an interrupted journal write.
+    try { recordSyncedEdit(previous, entries); } catch { /* The financial write already succeeded. */ }
+  }
+  if (notify) financeChanged();
+}
+
+function getStoredTransactionsForJournal() {
+  const stored = localStorage.getItem(storageKey);
+  return stored === null ? [] : JSON.parse(stored);
+}
+
+export function saveTransactions(list) {
+  writeTransactions(list, true);
+}
+
+export function materializeSyncTransactions(list) {
+  writeTransactions(list, false);
 }
 
 export function getTransactions() {
@@ -265,7 +322,7 @@ export function getTransactions() {
   }
   if (stored === null) {
     const entries = seedTransactions();
-    try { saveTransactions(entries); } catch { /* Reading the demo still works when storage is full. */ }
+    try { writeTransactions(entries, false); } catch { /* Reading the demo still works when storage is full. */ }
     return entries;
   }
   try {
@@ -276,7 +333,10 @@ export function getTransactions() {
       const entry = normalize(raw);
       if (entry) unique.set(entry.id, entry);
     }
-    return [...unique.values()].sort(byNewest);
+    const result = [...unique.values()].sort(byNewest);
+    // Keep a detached baseline. Form callers are free to edit their returned records.
+    lastReadTransactions = result.map(entry => ({ ...entry }));
+    return result;
   } catch {
     return [];
   }
