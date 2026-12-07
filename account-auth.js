@@ -8,8 +8,13 @@ const PROFILE_SEED = 'kopeyka_profile_seed_v1';
 const REDIRECT = 'https://nikolayemelyanovjr-droid.github.io/kopeyka/';
 const MUTEX = 'kopeyka.account.auth-mutation.v1';
 const enc = new TextEncoder();
-const safe = text => new AuthError(text);
-class AuthError extends Error {}
+const safe = (text, code) => new AuthError(text, code);
+class AuthError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
 let refreshPromise;
 
 function config() {
@@ -163,7 +168,7 @@ function install(st, state) {
 function authError(status, data) {
   switch (data?.error_code || data?.code || data?.error) {
     case 'email_address_not_authorized': return safe('Сервис пока отправляет письма только участникам проекта. Для регистрации с другим адресом владелец приложения должен подключить почтовый сервис.');
-    case 'email_not_confirmed': return safe('Подтвердите адрес по ссылке из письма и выполните вход.');
+    case 'email_not_confirmed': return safe('Подтвердите адрес по ссылке из письма и выполните вход.', 'email_not_confirmed');
     case 'invalid_credentials': case 'invalid_grant': return safe('Проверьте адрес и пароль.');
     case 'user_already_exists': case 'email_exists': return safe('Этот адрес уже зарегистрирован. Выполните вход.');
     case 'weak_password': return safe('Сервис отклонил пароль. Укажите другой пароль.');
@@ -194,7 +199,12 @@ async function request(path, { method = 'POST', body, token, keepalive = false }
     if (response.status !== 204) {
       try { result = await response.json(); } catch { /* No server-provided text is surfaced. */ }
     }
-    if (!response.ok) throw authError(response.status, result);
+    if (!response.ok) {
+      // Resend uses the same acknowledgement for unknown and already verified addresses.
+      const errorCode = result?.error_code || result?.code;
+      if (path.startsWith('resend?') && ['user_not_found', 'email_not_found', 'email_exists', 'email_already_confirmed', 'user_already_confirmed'].includes(errorCode)) return null;
+      throw authError(response.status, result);
+    }
     return result;
   } catch (error) {
     if (error instanceof AuthError) throw error;
@@ -248,6 +258,13 @@ export function accountSignup(emailRaw, password, nameRaw) {
     return { confirmationRequired: false };
   });
 }
+export function resendAccountConfirmation(emailRaw) {
+  return guarded(async () => {
+    const email = emailInput(emailRaw);
+    await request('resend?redirect_to=' + encodeURIComponent(REDIRECT), { body: { type: 'signup', email } });
+  });
+}
+
 export function accountLogin(emailRaw, password) {
   return guarded(async () => {
     const st = stamp(), email = emailInput(emailRaw);

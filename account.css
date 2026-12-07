@@ -78,3 +78,17 @@
   .ac-row-list { margin-top:14px; }
 }
 .ac-card .ac-config { margin-top:12px; padding:9px 11px; border-radius:9px; color:#725728; background:#fbf4e5; font-size:13px; }
+.ac-photo-trigger { position:relative; flex:none; padding:0; border:0; border-radius:17px; color:inherit; background:transparent; }
+.ac-photo-trigger .ac-avatar { width:56px; height:56px; overflow:hidden; }
+.ac-avatar img, .ac-photo-preview img { width:100%; height:100%; object-fit:cover; display:block; }
+.ac-photo-badge { position:absolute; bottom:-2px; right:-3px; width:21px; height:21px; border:2px solid #fff; border-radius:50%; display:grid; place-items:center; background:var(--ac-accent); color:white; }
+.ac-photo-editor .ac-photo-help, .ac-photo-editor .ac-photo-sync p { font-size:12px; margin-top:5px; }
+.ac-photo-preview { width:100px; height:100px; border-radius:16px; overflow:hidden; margin-top:12px; background:#fff; }
+.ac-photo-actions { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin-top:10px; }
+.ac-file-label { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:9px 13px; position:relative; border:1px solid #dad4e6; border-radius:11px; color:#6344ae; background:#fff; font-size:14px; font-weight:600; cursor:pointer; }
+.ac-file-label:focus-within { outline:3px solid #ad96eb; outline-offset:2px; }
+.ac-file-label input { position:absolute; width:100%; height:100%; inset:0; opacity:0; cursor:pointer; }
+.ac-photo-editor .ac-photo-confirm { margin:10px 0 0; background:#fff; }
+.ac-photo-editor [data-photo-feedback]:not(:empty) { margin-top:8px; font-size:13px; }
+.ac-photo-editor .ac-failure:not(:empty) { padding:7px 10px; border-radius:8px; }
+.ac-photo-sync .ac-button { margin-top:6px; }
