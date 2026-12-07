@@ -1,3 +1,5 @@
+import { activeAccountId, walletStorage as localStorage } from "./account-scope.js";
+
 const builtInCategories = [
   { id: "groceries", name: "Продукты", type: "expense", icon: "shopping-basket", color: "#9c85e7" },
   { id: "cafe", name: "Кафе и рестораны", type: "expense", icon: "coffee", color: "#f2b18c" },
@@ -91,8 +93,7 @@ function storedCategory(id) {
 export function refreshCategories() {
   const custom = [];
   try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
+    for (const key of localStorage.keys()) {
       if (!isCategoryStorageKey(key)) continue;
       const category = storedCategory(key.slice(categoriesStorageKey.length));
       if (category) custom.push(category);
@@ -289,7 +290,7 @@ function writeTransactions(list, notify) {
   if (entries.some(entry => !entry) || new Set(entries.map(entry => entry.id)).size !== entries.length) {
     throw new TypeError("Проверьте сумму и дату операции");
   }
-  const journal = notify && recordSyncedEdit && localStorage.getItem("kopeyka.sync.connection.v1") !== null;
+  const journal = notify && recordSyncedEdit && (activeAccountId || localStorage.getItem("kopeyka.sync.connection.v1") !== null);
   const previous = journal ? lastReadTransactions || getStoredTransactionsForJournal() : null;
   localStorage.setItem(storageKey, JSON.stringify(entries));
   lastReadTransactions = entries;
@@ -321,7 +322,7 @@ export function getTransactions() {
     return [];
   }
   if (stored === null) {
-    const entries = seedTransactions();
+    const entries = activeAccountId ? [] : seedTransactions();
     try { writeTransactions(entries, false); } catch { /* Reading the demo still works when storage is full. */ }
     return entries;
   }

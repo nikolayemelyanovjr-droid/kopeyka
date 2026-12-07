@@ -40,6 +40,7 @@ a { color: inherit; text-decoration: none; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font-size: 25px; font-weight: 710; letter-spacing: -1.45px; line-height: 1; }
 .brand img { width: 36px; height: 36px; }
 .navigation-dock { display: contents; }
+.account-locked #wide-action, .account-locked #phone-action, .account-locked #wide-sync, .account-locked #phone-sync { display: none; }
 #wide-action { margin-top: 32px; }
 #wide-action .new-transaction { width: 100%; }
 #phone-tools:empty { display: none; }
@@ -288,6 +289,8 @@ a { color: inherit; text-decoration: none; }
   .notice { bottom: 80px; }
 }
 @media (max-width: 355px) {
+  .nav-item { font-size: 9px; padding-inline: 0; }
+  #phone-action .new-transaction { padding-inline: 10px; }
   .workspace-inner { padding-left: 12px; padding-right: 12px; }
   .brand-bar { padding-left: 14px; padding-right: 14px; }
   .period-button { font-size: 10px; }

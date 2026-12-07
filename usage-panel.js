@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { activeAccountId } from './account-scope.js';
 import { clearUsage, getUsageSummary, startUsage, usageText } from './usage.js';
 
 const formatDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -59,8 +60,16 @@ function noAdvice({ activeDays, counts }) {
     ? 'Пока слишком мало наблюдений для персональной рекомендации.'
     : 'По вашим действиям подходящей замены текущим настройкам пока не видно.';
 }
-const about = 'В течение месяца на этом устройстве сохраняются дни активности и счётчики действий: открытие разделов и формы, сохранение доходов и расходов, правки, создание категорий, выбор периодов и сравнения. Суммы, заметки и названия категорий в сводку не входят.';
-const share = 'Чтобы поделиться результатом, просмотрите сводку, скопируйте её и отправьте самостоятельно.';
+const countedActions = 'Учитываются открытия разделов и формы, сохранение операций, правки, создание категорий, выбор периодов и сравнения. Суммы, заметки и названия категорий в сводку не входят.';
+const accountStorage = 'Дни активности и счётчики действий с устройств этого аккаунта объединяются при синхронизации. Они передаются в зашифрованном виде вместе с кошельком.';
+const share = 'Чтобы поделиться сводкой с другим человеком, просмотрите её, скопируйте и отправьте самостоятельно.';
+
+// Only the mounted panel receives remote changes. Detached report views are collectible.
+const mountedPanels = new WeakMap();
+window.addEventListener('kopeyka:account-usage-applied', () => {
+  const panel = document.getElementById('rp-usage');
+  if (panel) mountedPanels.get(panel)?.();
+});
 
 export function createUsagePanel() {
   const toggle = document.createElement('button');
@@ -74,6 +83,12 @@ export function createUsagePanel() {
   let expanded = false;
   let showText = false;
   let confirmClear = false;
+  const about = activeAccountId
+    ? 'Наблюдение действует один месяц для этого аккаунта. ' + accountStorage + ' ' + countedActions
+    : 'В течение месяца дни активности и счётчики действий сохраняются на этом устройстве. ' + countedActions;
+  const clearText = activeAccountId
+    ? 'Из аккаунта будут удалены счётчики и сводки за все периоды наблюдений. На остальных устройствах удаление произойдёт при синхронизации.'
+    : 'Счётчики и сводка за этот период будут удалены с устройства.';
 
   function announce(message) {
     panel.querySelector('[role="status"]').textContent = message;
@@ -81,6 +96,10 @@ export function createUsagePanel() {
 
   function refresh(focusAction) {
     const summary = getUsageSummary();
+    if (!summary) {
+      showText = false;
+      confirmClear = false;
+    }
     const status = summary ? (summary.complete ? 'Завершён' : 'Идёт') : '';
     toggle.setAttribute('aria-expanded', String(expanded));
     toggle.innerHTML = `${icon('list-checks', 17)}<span>Месяц наблюдений</span>${status ? '<small></small>' : ''}${icon('chevron-down', 15)}`;
@@ -95,6 +114,8 @@ export function createUsagePanel() {
         <div><h2>${summary.complete ? 'Наблюдение завершено' : 'Идёт наблюдение'}</h2>
         <p>Начало — ${displayDate(summary.start)} · Завершение — ${displayDate(summary.end)}</p>
         <p>Дней с активностью — ${summary.activeDays}.</p></div></div>
+      ${activeAccountId ? `<p class="rp-usage-share">${accountStorage} День с активностью на нескольких устройствах считается один раз.</p>` : ''}
+      ${summary.otherPeriods ? '<p class="rp-usage-share">Показан последний период. В аккаунте также сохранены наблюдения за другие периоды.</p>' : ''}
       ${summary.complete ? '<div class="rp-advice"><h3>Предложения по настройке</h3><div data-advice></div></div>' : ''}
       <p class="rp-usage-share">${share}</p>
       <div class="rp-usage-actions">
@@ -106,7 +127,7 @@ export function createUsagePanel() {
         <textarea id="rp-usage-text" readonly rows="8"></textarea>
         ${action('copy', 'Скопировать сводку')}
       </div>
-      ${confirmClear ? `<div class="rp-usage-confirm"><h3>Удалить данные наблюдений?</h3><p>Счётчики и сводка за этот период будут удалены с устройства.</p><div class="rp-usage-actions">${action('cancel', 'Отмена')}${action('clear', 'Удалить данные')}</div></div>` : ''}
+      ${confirmClear ? `<div class="rp-usage-confirm"><h3>Удалить данные наблюдений?</h3><p>${clearText}</p><div class="rp-usage-actions">${action('cancel', 'Отмена')}${action('clear', 'Удалить данные')}</div></div>` : ''}
       <p role="status" class="rp-usage-notice"></p>` : `
       <div class="rp-usage-info"><div class="rp-usage-symbol">${icon('shield-check', 20)}</div>
         <div><h2>Как вы пользуетесь Копейкой</h2><p>${about}</p></div></div>
@@ -172,5 +193,17 @@ export function createUsagePanel() {
     }
   });
 
+  if (activeAccountId) mountedPanels.set(panel, () => {
+    const focused = document.activeElement;
+    const field = focused?.id === 'rp-usage-text' ? focused : null;
+    const selection = field && [field.selectionStart, field.selectionEnd, field.scrollTop];
+    refresh(panel.contains(focused) ? focused.dataset.usage : undefined);
+    const updated = selection && panel.querySelector('#rp-usage-text');
+    if (updated && showText) {
+      updated.focus({ preventScroll: true });
+      updated.setSelectionRange(selection[0], selection[1]);
+      updated.scrollTop = selection[2];
+    }
+  });
   return { toggle, panel, refresh };
 }

@@ -6,6 +6,10 @@ import { renderReports } from './reports.js';
 import { recordUsage } from './usage.js';
 import { mountSyncPanel } from './sync-panel.js';
 import { getSyncStatus } from './sync-cloud.js';
+import { activeAccountId, isAccountLocked, isCurrentScope, logicalStorageKey, accountSelectionKey } from './account-scope.js';
+import { getAccountAuth, takeAccountNotice } from './account-auth.js';
+import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
+import { renderAccount } from './account-panel.js';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#primary-nav');
@@ -14,9 +18,14 @@ const pages = {
   overview: ['Обзор', 'layout-dashboard'],
   operations: ['Операции', 'arrow-left-right'],
   reports: ['Отчёты', 'chart-no-axes-column-increasing'],
+  account: ['Аккаунт', 'user-round'],
 };
+function requiresLogin() {
+  return isAccountLocked() || !isCurrentScope() || Boolean(activeAccountId && getAccountAuth()?.uid !== activeAccountId);
+}
 const periods = { day: 'День', week: 'Неделя', month: 'Месяц', year: 'Год' };
 function visibleTransactions() {
+  if (requiresLogin()) return [];
   const records = getTransactions();
   return getSyncStatus().connected ? records.filter(item => !item.id.startsWith('demo-')) : records;
 }
@@ -29,6 +38,7 @@ let historyRange = null;
 let historyCategory = '';
 
 function getPage() {
+  if (requiresLogin()) return 'account';
   const page = location.hash.slice(1);
   return Object.hasOwn(pages, page) ? page : 'overview';
 }
@@ -47,6 +57,7 @@ function tell(message) {
 }
 
 function edit(transaction = null) {
+  if (requiresLogin()) return;
   function currentRecords() {
     const records = getTransactions();
     if (transaction) {
@@ -267,7 +278,7 @@ function renderDashboard() {
 }
 
 function renderPageHeader(page) {
-  const titles = { overview: 'Финансовый обзор', operations: 'Операции', reports: 'Отчёты' };
+  const titles = { overview: 'Финансовый обзор', operations: 'Операции', reports: 'Отчёты', account: 'Аккаунт' };
   const context = document.querySelector('#page-context');
   document.querySelector('.page-intro').classList.toggle('overview-intro', page === 'overview');
   document.querySelector('#page-title').textContent = titles[page];
@@ -287,7 +298,7 @@ function renderPageHeader(page) {
     slot.innerHTML = `<div class="period-wrap"><button class="period-button" aria-expanded="false" aria-label="Выбрать период: ${title}">${icon('calendar-days',16)}<span>${title}</span>${icon('chevron-down',14)}</button></div>`;
     slot.querySelector('button').onclick = openPeriodMenu;
   } else {
-    context.textContent = page === 'reports' ? 'Сравнение доходов и расходов по периодам'
+    context.textContent = page === 'account' ? '' : page === 'reports' ? 'Сравнение доходов и расходов по периодам'
       : historyRange ? periodTitle(state.period, state.anchor) : 'История доходов и расходов';
     if (page === 'operations' && historyRange) {
       slot.innerHTML = '<button class="outlined-button" id="clear-range">За всё время</button>';
@@ -299,16 +310,19 @@ function renderPageHeader(page) {
 function render() {
   const page = getPage();
   renderPageHeader(page);
-  nav.innerHTML = Object.entries(pages).map(([key, [name, glyph]]) =>
+  document.body.classList.toggle('account-locked', requiresLogin());
+  nav.innerHTML = Object.entries(pages).filter(([key]) => !requiresLogin() || key === 'account').map(([key, [name, glyph]]) =>
     `<a class="nav-item" href="#${key}" aria-label="${name}" title="${name}" ${key === page ? 'aria-current="page"' : ''}>${icon(glyph,17)}<span>${name}</span></a>`).join('');
   document.title = pages[page][0] + ' — Копейка';
-  if (page === 'reports') {
+  if (page === 'account') {
+    renderAccount(main, { openLegacySync: !activeAccountId && !requiresLogin() ? openSync : null });
+  } else if (page === 'reports') {
     renderReports(main, state.transactions, { period: state.period, anchor: state.anchor });
   } else if (page === 'operations') {
     const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
     renderHistory(main, list, edit, historyCategory);
   } else renderDashboard();
-  document.querySelector('#demo-control').hidden = !state.transactions.some(item => item.id.startsWith('demo-'));
+  document.querySelector('#demo-control').hidden = page === 'account' || !state.transactions.some(item => item.id.startsWith('demo-'));
 }
 
 document.querySelector('#new-transaction').onclick = () => edit();
@@ -337,13 +351,16 @@ let lastViewedPage;
 function showPage() {
   const page = getPage();
   render();
-  if (page !== lastViewedPage) {
+  if (page !== lastViewedPage && !requiresLogin()) {
     lastViewedPage = page;
     recordUsage('page_' + page);
   }
 }
 function handleRoute() {
-  if (location.hash === '#sync') {
+  if (location.hash === '#sync' && (activeAccountId || requiresLogin())) {
+    history.replaceState(null, '', '#account');
+    showPage();
+  } else if (location.hash === '#sync') {
     history.replaceState(null, '', '#overview');
     showPage();
     openSync();
@@ -355,16 +372,26 @@ function handleRoute() {
 window.addEventListener('hashchange', handleRoute);
 window.addEventListener('kopeyka:sync-applied', () => {
   state.transactions = visibleTransactions();
-  render();
+  if (getPage() !== 'account') render();
 });
+function verifyPageScope() {
+  if (isCurrentScope()) return true;
+  document.body.hidden = true;
+  location.reload();
+  return false;
+}
+window.addEventListener('pageshow', verifyPageScope);
 window.addEventListener('storage', event => {
-  if (!event.key || isCategoryStorageKey(event.key)) {
+  if ((event.key === accountSelectionKey || event.key === null) && !verifyPageScope()) return;
+  const key = logicalStorageKey(event.key);
+  if (key === undefined) return;
+  if (key === null || isCategoryStorageKey(key)) {
     refreshCategories();
     window.dispatchEvent(new Event('kopeyka:categories-changed'));
   }
-  if (!event.key || event.key === 'kopeyka.transactions.v1') {
+  if (key === null || key === 'kopeyka.transactions.v1') {
     state.transactions = visibleTransactions();
-    render();
+    if (getPage() !== 'account') render();
   }
 });
 document.addEventListener('click', event => {
@@ -380,11 +407,17 @@ download.hidden = isAndroidApp;
 download.innerHTML = icon('smartphone', 17) + '<span>Скачать для Android</span>';
 document.querySelector('#phone-download').hidden = isAndroidApp;
 const syncButton = document.querySelector('#sync-open');
-const openSync = mountSyncPanel(syncButton);
+const openSync = mountSyncPanel(null);
+syncButton.addEventListener('click', () => {
+  if (activeAccountId || requiresLogin()) navigate('account');
+  else openSync();
+});
 syncButton.querySelector('.account-icon').innerHTML = icon('arrow-left-right', 20);
 let walletConnected = getSyncStatus().connected;
 function showSyncStatus() {
-  const { connected, phase } = getSyncStatus();
+  const { connected, phase } = activeAccountId
+    ? { connected: true, phase: getAccountSyncStatus().phase }
+    : getSyncStatus();
   const labels = { pending: 'Ожидает отправки', syncing: 'Обмен данными', ok: 'Синхронизировано', offline: 'Нет сети', error: 'Проверьте подключение' };
   const label = connected ? (labels[phase] || 'Подключено') : 'На этом устройстве';
   syncButton.dataset.phase = connected ? phase : 'off';
@@ -397,6 +430,7 @@ function showSyncStatus() {
   }
 }
 window.addEventListener('kopeyka:sync-status', showSyncStatus);
+window.addEventListener('kopeyka:account-sync-status', showSyncStatus);
 showSyncStatus();
 const phoneLayout = matchMedia('(max-width: 760px)');
 const newAction = document.querySelector('#new-transaction');
@@ -409,6 +443,9 @@ function positionControls() {
 phoneLayout.addEventListener('change', positionControls);
 positionControls();
 handleRoute();
+const accountNotice = takeAccountNotice();
+if (accountNotice) tell(accountNotice);
+if (activeAccountId && !requiresLogin()) initAccountSync();
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }

@@ -1,3 +1,4 @@
+import { activeAccountId, walletStorage as localStorage } from "./account-scope.js";
 import {
   builtInCategoryType, categoriesStorageKey, checkedSyncCategory, dateKey,
   materializeSyncCategories, materializeSyncTransactions, observeFinanceWrites, transactionStorageKey
@@ -127,8 +128,8 @@ function readJSON(raw) {
   try { return JSON.parse(raw); } catch { fail(); }
 }
 
-function readLocalRows() {
-  const raw = localStorage.getItem(transactionStorageKey);
+function readLocalRows(storage = localStorage) {
+  const raw = storage.getItem(transactionStorageKey);
   if (raw === null) return { present: false, rows: dictionary(), demos: [] };
   const parsed = readJSON(raw);
   if (!Array.isArray(parsed)) fail();
@@ -145,20 +146,19 @@ function readLocalRows() {
   return { present: true, rows, demos };
 }
 
-function readStorage(receipts) {
+function readStorage(receipts, storage = localStorage) {
   const shards = [];
   const categories = dictionary();
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
+  for (const key of storage.keys()) {
     if (key?.startsWith(shardPrefix)) {
-      const raw = localStorage.getItem(key);
+      const raw = storage.getItem(key);
       if (raw !== null) {
         const data = readJSON(raw);
         shards.push(readLedger(data, false));
         if (typeof data.receipt === "string") receipts?.add(data.receipt);
       }
     } else if (key?.startsWith(categoriesStorageKey)) {
-      const raw = localStorage.getItem(key);
+      const raw = storage.getItem(key);
       if (raw === null) continue;
       const id = key.slice(categoriesStorageKey.length);
       categories[id] = checkedSyncCategory(id, readJSON(raw));
@@ -188,8 +188,8 @@ function storeDelta(previous, next, receipt) {
   if (text !== raw) localStorage.setItem(key, text);
 }
 
-function readProjection() {
-  const raw = localStorage.getItem(projectionKey);
+function readProjection(storage = localStorage) {
+  const raw = storage.getItem(projectionKey);
   if (raw === null) return null;
   const parsed = readJSON(raw);
   if (!object(parsed) || parsed.v !== 1 || !object(parsed.rows)) fail();
@@ -208,24 +208,24 @@ function project(rows) {
   if (localStorage.getItem(projectionKey) !== text) localStorage.setItem(projectionKey, text);
 }
 
-function editVersion(prior, value) {
+function editVersion(prior, value, author = writerId()) {
   const n = (prior?.n || 0) + 1;
   if (!Number.isSafeInteger(n)) fail();
-  return { n, writer: writerId(), value };
+  return { n, writer: author, value };
 }
 
-function capture() {
+function capture(storage = localStorage, readOnly = false) {
   // The projection tracks what was actually visible, separately from remote
   // changes staged for application. An interrupted materialization is retryable.
   const receipts = new Set();
-  const prior = readStorage(receipts);
-  const local = readLocalRows();
-  const projection = readProjection();
+  const prior = readStorage(receipts, storage);
+  const local = readLocalRows(storage);
+  const projection = readProjection(storage);
   // A different tab may project its full array while this tab saves a stale
   // array with one intentional edit. Its per-tab receipt certifies that the
   // journal already contains every intended edit for that exact array.
   const journaled = local.present && receipts.size > 0 &&
-    localStorage.getItem("kopeyka.sync.connection.v1") !== null && receipts.has(signature(local.rows));
+    ((!readOnly && activeAccountId) || storage.getItem("kopeyka.sync.connection.v1") !== null) && receipts.has(signature(local.rows));
   const changes = empty();
   for (const id of new Set([...Object.keys(local.rows), ...Object.keys(projection || {})])) {
     const current = local.rows[id] ?? null;
@@ -237,14 +237,20 @@ function capture() {
       // Missing storage is not an intentional deletion. The UI writes [] when
       // the user deletes the last entry.
       if (!local.present || (!current && known && !same(known.value, before))) continue;
-      changes.entries[id] = editVersion(known, current);
+      changes.entries[id] = editVersion(known, current, readOnly ? "legacy-import" : writerId());
     }
   }
   const ledger = combine(prior, changes);
   checkReferences(ledger);
-  storeDelta(prior, ledger);
-  if (local.present || !projection) project(local.rows);
+  if (!readOnly) {
+    storeDelta(prior, ledger);
+    if (local.present || !projection) project(local.rows);
+  }
   return { ledger, local };
+}
+
+export function captureLegacyLedger(source) {
+  return validateLedger(capture(source, true).ledger);
 }
 
 export function captureLedger() {

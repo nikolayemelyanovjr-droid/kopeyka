@@ -27,7 +27,7 @@ public final class MainActivity extends Activity {
     private static final String API_HOST = "api.github.com";
     private static final String CONTENT_POLICY = "default-src 'self'; script-src 'self'; "
         + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://"
-        + API_HOST + "; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+        + API_HOST + AccountBackend.CONNECTION_SOURCES + "; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     private static final String HOME_URL = "https://" + HOST + "/index.html";
     private WebView web;
 
@@ -90,7 +90,7 @@ public final class MainActivity extends Activity {
             Uri uri = request.getUrl();
             if (hasOrigin(uri, HOST)) return false;
             if (request.isForMainFrame() && request.hasGesture() && !request.isRedirect()
-                    && isGitHubSetupLink(uri)) {
+                    && (isGitHubSetupLink(uri) || isAccountPage(uri))) {
                 Intent browser = new Intent(Intent.ACTION_VIEW, uri);
                 browser.addCategory(Intent.CATEGORY_BROWSABLE);
                 browser.setSelector(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER));
@@ -98,11 +98,24 @@ public final class MainActivity extends Activity {
                     view.getContext().startActivity(browser);
                 } catch (ActivityNotFoundException | SecurityException error) {
                     Toast.makeText(view.getContext(),
-                        "Не удалось открыть ссылку GitHub. Проверьте, что на телефоне установлен браузер.",
+                        "Не удалось открыть ссылку. Проверьте, что на телефоне установлен браузер.",
                         Toast.LENGTH_LONG).show();
                 }
             }
             return true;
+        }
+
+        private static boolean isAccountPage(Uri uri) {
+            String fragment = uri.getEncodedFragment();
+            return hasOrigin(uri, "nikolayemelyanovjr-droid.github.io")
+                && "/kopeyka/".equals(uri.getEncodedPath()) && uri.getEncodedQuery() == null
+                && (fragment == null || "account".equals(fragment));
+        }
+
+        private static boolean isAccountConnection(Uri uri) {
+            return !AccountBackend.HOST.isEmpty()
+                && AccountBackend.HOST.equals(uri.getEncodedAuthority())
+                && ("https".equals(uri.getScheme()) || "wss".equals(uri.getScheme()));
         }
 
         private static boolean isGitHubSetupLink(Uri uri) {
@@ -117,8 +130,8 @@ public final class MainActivity extends Activity {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
-            if (!request.isForMainFrame() && hasOrigin(uri, API_HOST)) {
-                // The page's CSP limits this host to connections. Let WebView enforce CORS.
+            if (!request.isForMainFrame() && (hasOrigin(uri, API_HOST) || isAccountConnection(uri))) {
+                // The page's CSP limits these hosts to connections. Let WebView enforce CORS.
                 return null;
             }
             if (!hasOrigin(uri, HOST) || !"GET".equals(request.getMethod())) return missing();
