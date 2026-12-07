@@ -82,7 +82,7 @@ export function renderAccount(container, { openLegacySync } = {}) {
         ${signup ? field('name', 'Имя', 'text', 'name', 'maxlength="60" required') : ''}
         ${field('email', 'Электронная почта', 'email', 'email', 'required autocapitalize="none" spellcheck="false"')}
         ${field('password', 'Пароль', 'password', signup ? 'new-password' : 'current-password', signup ? 'minlength="10" required aria-describedby="ac-pw-hint"' : 'required')}
-        ${signup ? '<p class="ac-hint" id="ac-pw-hint">Не менее 10 символов.</p>' : ''}
+        ${signup ? '<p class="ac-hint" id="ac-pw-hint">Не менее 10 символов. Сохраните пароль в менеджере паролей. Он понадобится, чтобы открыть кошелёк на новом устройстве.</p>' : ''}
         ${submit(signup ? 'Создать аккаунт' : 'Войти')}
       </form>${notice()}</section>
       ${!locked && typeof openLegacySync === 'function' ? `<details class="ac-card ac-legacy"><summary>Локальный кошелёк</summary>
