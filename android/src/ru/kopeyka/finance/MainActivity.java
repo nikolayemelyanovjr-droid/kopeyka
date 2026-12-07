@@ -2,10 +2,15 @@ package ru.kopeyka.finance;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Process;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -17,8 +22,11 @@ import android.widget.Toast;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Locale;
 
@@ -29,7 +37,10 @@ public final class MainActivity extends Activity {
         + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://"
         + API_HOST + AccountBackend.CONNECTION_SOURCES + "; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     private static final String HOME_URL = "https://" + HOST + "/index.html";
+    private static final List<String> IMAGE_TYPES = Arrays.asList("image/jpeg", "image/png", "image/webp");
     private WebView web;
+    private PhotoRequest pendingPhoto;
+    private int photoSequence;
 
     @Override
     protected void onCreate(Bundle savedState) {
@@ -43,7 +54,8 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        web.setWebChromeClient(new WebChromeClient());
+        photoSequence = savedState == null ? 0 : savedState.getInt("photoSequence");
+        web.setWebChromeClient(new PhotoChooser());
         web.setWebViewClient(new AssetClient(getAssets()));
         setContentView(web);
         if (savedState == null || web.restoreState(savedState) == null) {
@@ -55,6 +67,143 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         web.saveState(outState);
+        outState.putInt("photoSequence", photoSequence);
+    }
+
+    private static final class PhotoRequest {
+        final int requestCode;
+        final List<String> types;
+        final ValueCallback<Uri[]> callback;
+
+        PhotoRequest(int requestCode, List<String> types, ValueCallback<Uri[]> callback) {
+            this.requestCode = requestCode;
+            this.types = types;
+            this.callback = callback;
+        }
+    }
+
+    private boolean isAppPage(WebView view) {
+        if (view == null || view != web || view.getUrl() == null) return false;
+        Uri page = Uri.parse(view.getUrl());
+        return hasOrigin(page, HOST)
+            && ("/index.html".equals(page.getEncodedPath()) || "/".equals(page.getEncodedPath()));
+    }
+
+    private static List<String> acceptedPhotoTypes(String[] types) {
+        List<String> wanted = new ArrayList<>();
+        if (types == null) return wanted;
+        for (String group : types) {
+            if (group == null) continue;
+            for (String part : group.split(",")) {
+                String type = part.trim().toLowerCase(Locale.ROOT);
+                if ("image/*".equals(type)) return IMAGE_TYPES;
+                if (IMAGE_TYPES.contains(type) && !wanted.contains(type)) wanted.add(type);
+            }
+        }
+        return wanted;
+    }
+
+    private final class PhotoChooser extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+            if (!isAppPage(view) || params == null || params.getMode() != FileChooserParams.MODE_OPEN) {
+                callback.onReceiveValue(null);
+                return true;
+            }
+            List<String> types = acceptedPhotoTypes(params.getAcceptTypes());
+            if (types.isEmpty()) {
+                callback.onReceiveValue(null);
+                return true;
+            }
+            if (pendingPhoto != null) {
+                finishActivity(pendingPhoto.requestCode);
+                completePhoto(pendingPhoto, null);
+            }
+
+            // A late result from an earlier picker must not complete the current callback.
+            photoSequence = photoSequence % 0x3fff + 1;
+            PhotoRequest request = new PhotoRequest(0x4000 + photoSequence, types, callback);
+            pendingPhoto = request;
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            picker.addCategory(Intent.CATEGORY_OPENABLE);
+            picker.setType(types.size() == 1 ? types.get(0) : "image/*");
+            picker.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
+            picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivityForResult(picker, request.requestCode);
+            } catch (ActivityNotFoundException | SecurityException error) {
+                completePhoto(request, null);
+                Toast.makeText(MainActivity.this, "Не удалось открыть выбор фотографии.", Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
+    }
+
+    private void completePhoto(PhotoRequest request, Uri uri) {
+        if (request != pendingPhoto) return;
+        pendingPhoto = null;
+        request.callback.onReceiveValue(uri == null ? null : new Uri[]{uri});
+    }
+
+    private static Uri pickedUri(Intent result) {
+        if (result == null) return null;
+        Uri uri = result.getData();
+        ClipData clips = result.getClipData();
+        if (clips != null) {
+            if (clips.getItemCount() != 1) return null;
+            Uri item = clips.getItemAt(0).getUri();
+            if (uri == null) uri = item;
+            else if (!uri.equals(item)) return null;
+        }
+        return uri != null && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+            && uri.getAuthority() != null && !uri.getAuthority().isEmpty() ? uri : null;
+    }
+
+    private boolean readableImage(Uri uri, List<String> types) {
+        ContentResolver resolver = getContentResolver();
+        try {
+            if (checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    != PackageManager.PERMISSION_GRANTED) return false;
+            String type = resolver.getType(uri);
+            if (type != null && !type.isEmpty() && !"application/octet-stream".equals(type)
+                    && !"image/*".equals(type) && !types.contains(type.toLowerCase(Locale.ROOT))) return false;
+            // Decode only the header, off the UI thread, including for providers with no MIME metadata.
+            BitmapFactory.Options info = new BitmapFactory.Options();
+            info.inJustDecodeBounds = true;
+            try (InputStream stream = resolver.openInputStream(uri)) {
+                if (stream == null) return false;
+                BitmapFactory.decodeStream(stream, null, info);
+                return info.outWidth > 0 && info.outHeight > 0 && types.contains(info.outMimeType);
+            }
+        } catch (IOException | RuntimeException error) {
+            return false;
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+        super.onActivityResult(requestCode, resultCode, result);
+        PhotoRequest request = pendingPhoto;
+        if (request == null || requestCode != request.requestCode) return;
+        Uri uri = resultCode == RESULT_OK ? pickedUri(result) : null;
+        if (uri == null || !isAppPage(web)) {
+            completePhoto(request, null);
+            return;
+        }
+        new Thread(() -> {
+            boolean valid = readableImage(uri, request.types);
+            runOnUiThread(() -> {
+                if (request != pendingPhoto) return;
+                if (!valid) Toast.makeText(this, "Выберите фотографию JPEG, PNG или WebP.", Toast.LENGTH_SHORT).show();
+                completePhoto(request, valid && isAppPage(web) ? uri : null);
+            });
+        }, "kopeyka-photo-header").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (pendingPhoto != null) completePhoto(pendingPhoto, null);
+        super.onDestroy();
     }
 
     @Override
@@ -74,15 +223,15 @@ public final class MainActivity extends Activity {
         );
     }
 
+    private static boolean hasOrigin(Uri uri, String host) {
+        return "https".equals(uri.getScheme()) && host.equals(uri.getEncodedAuthority());
+    }
+
     private static final class AssetClient extends WebViewClient {
         private final AssetManager assets;
 
         AssetClient(AssetManager assets) {
             this.assets = assets;
-        }
-
-        private static boolean hasOrigin(Uri uri, String host) {
-            return "https".equals(uri.getScheme()) && host.equals(uri.getEncodedAuthority());
         }
 
         @Override

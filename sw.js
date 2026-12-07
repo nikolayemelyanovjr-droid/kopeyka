@@ -1,5 +1,5 @@
 const cachePrefix = 'kopeyka-shell-';
-const cacheName = cachePrefix + 'v8';
+const cacheName = cachePrefix + 'v9';
 const scope = self.registration.scope;
 const shell = [
   'index.html',
@@ -17,6 +17,7 @@ const shell = [
   'account-scope.js',
   'account-auth.js',
   'account-sync.js',
+  'account-avatar.js',
   'account-panel.js',
   'account.css',
   'icons.js',

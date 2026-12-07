@@ -1,7 +1,11 @@
 import { icon } from './icons.js';
+import {
+  getAccountAvatar, getAccountAvatarStatus, prepareAccountAvatar, removeAccountAvatar,
+  setAccountAvatar, syncAccountAvatarNow,
+} from './account-avatar.js';
 import { SUPABASE_KEY, SUPABASE_URL } from './account-config.js';
 import {
-  accountChangePassword, accountLogin, accountLogout, accountSignup, getAccountAuth,
+  accountChangePassword, accountLogin, accountLogout, accountSignup, getAccountAuth, resendAccountConfirmation,
 } from './account-auth.js';
 import {
   getAccountName, getAccountSyncStatus, setAccountName, syncAccountNow,
@@ -11,6 +15,8 @@ import {
 } from './account-scope.js';
 
 const mounted = new WeakMap();
+const resendDelay = 60_000;
+const resendUntil = new Map();
 const lastSyncDate = new Intl.DateTimeFormat('ru-RU', {
   day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
 });
@@ -60,8 +66,14 @@ export function renderAccount(container, { openLegacySync } = {}) {
   let uid = '';
   let busy = false;
   let enteredEmail = '';
+  let resendTimer;
   let locked = false;
   let disposed = false;
+  let photoFile = null;
+  let photoPreview = '';
+  let photoMessage = '';
+  let photoFailed = false;
+  let confirmPhotoRemoval = false;
 
   function account() {
     const auth = getAccountAuth();
@@ -93,8 +105,24 @@ export function renderAccount(container, { openLegacySync } = {}) {
   function confirmation() {
     return `<section class="ac-card ac-guest"><span class="ac-symbol">${icon('shield-check', 24)}</span>
       <h2 tabindex="-1" data-title>Проверьте почту</h2>
-      <p class="ac-description">Откройте письмо для <strong data-confirm-email></strong> и подтвердите адрес по ссылке. Затем вернитесь в приложение и войдите с паролем.</p>
-      <div class="ac-actions">${action('login', 'Перейти ко входу', 'primary')}</div>${notice()}</section>`;
+      <p class="ac-description">Если адрес <strong data-confirm-email></strong> ожидает подтверждения, откройте ссылку из письма. Затем вернитесь в приложение и войдите с паролем.</p>
+      <div class="ac-actions">${action('resend', 'Отправить письмо ещё раз')}${action('login', 'Перейти ко входу', 'primary')}</div>
+      <p class="ac-description" data-resend-wait hidden></p>${notice()}</section>`;
+  }
+
+  function updateResend() {
+    clearTimeout(resendTimer);
+    const button = root.querySelector('[data-ac=resend]');
+    if (!button) return;
+    const remaining = (resendUntil.get(enteredEmail.toLowerCase()) || 0) - Date.now();
+    const waiting = remaining > 0;
+    button.disabled = busy || waiting;
+    const hint = root.querySelector('[data-resend-wait]');
+    hint.hidden = !waiting;
+    if (waiting) {
+      hint.textContent = `Повторная отправка будет доступна через ${Math.ceil(remaining / 1000)} с.`;
+      resendTimer = setTimeout(updateResend, Math.min(remaining, 1000));
+    }
   }
 
   function editForm() {
@@ -125,10 +153,94 @@ export function renderAccount(container, { openLegacySync } = {}) {
       </section>`;
   }
 
+  function photoEditor() {
+    return `<section class="ac-editor ac-photo-editor" id="ac-photo-editor" aria-label="Фото профиля">
+      <h3>Фото профиля</h3>
+      <p class="ac-photo-help" id="ac-photo-help">Выберите JPEG, PNG или WebP. Фото будет обрезано до квадрата по центру.</p>
+      <div class="ac-photo-preview" hidden></div>
+      <div class="ac-photo-actions">
+        <label class="ac-file-label"><span data-file-label>Выбрать фото</span>
+          <input id="ac-photo-input" type="file" accept="image/jpeg,image/png,image/webp" aria-describedby="ac-photo-help"></label>
+        ${action('save-photo', 'Сохранить фото', 'primary')}
+        ${action('remove-photo', 'Удалить фото', 'plain')}
+        ${action('profile', 'Отмена')}
+      </div>
+      <div class="ac-confirm ac-photo-confirm" hidden><h3>Удалить фото профиля?</h3>
+        <p>После синхронизации фото исчезнет и на других устройствах аккаунта.</p>
+        <div class="ac-actions">${action('confirm-remove-photo', 'Удалить', 'danger')}${action('keep-photo', 'Оставить фото')}</div>
+      </div>
+      <p data-photo-feedback role="status" aria-live="polite"></p>
+      <div class="ac-photo-sync" hidden><p data-photo-sync></p>${action('retry-photo', 'Повторить синхронизацию')}</div>
+    </section>`;
+  }
+
+  function resetPhoto() {
+    photoFile = null;
+    photoPreview = '';
+    photoMessage = '';
+    photoFailed = false;
+    confirmPhotoRemoval = false;
+  }
+
+  function displayPhoto(box, source, alt) {
+    if (box.querySelector('img')?.getAttribute('src') === source) return;
+    if (!source) { box.replaceChildren(); return; }
+    const image = document.createElement('img');
+    image.alt = alt;
+    image.src = source;
+    box.replaceChildren(image);
+  }
+
+  function updatePhoto() {
+    const trigger = root.querySelector('.ac-photo-trigger');
+    if (!trigger) return;
+    const saved = getAccountAvatar();
+    const label = saved ? 'Изменить фото профиля' : 'Добавить фото профиля';
+    trigger.title = label;
+    trigger.setAttribute('aria-label', label);
+    const avatar = trigger.querySelector('.ac-avatar');
+    if (saved) displayPhoto(avatar, saved, '');
+    else {
+      const initial = (getAccountName() || account()?.email || 'А').trim().slice(0, 1).toLocaleUpperCase('ru-RU');
+      if (avatar.textContent !== initial || avatar.firstElementChild) avatar.textContent = initial;
+    }
+
+    const editor = root.querySelector('.ac-photo-editor');
+    if (!editor) return;
+    const preview = editor.querySelector('.ac-photo-preview');
+    preview.hidden = !photoPreview;
+    displayPhoto(preview, photoPreview, 'Предпросмотр нового фото профиля');
+    editor.querySelector('[data-file-label]').textContent = photoPreview ? 'Выбрать другое' : saved ? 'Выбрать новое фото' : 'Выбрать фото';
+    const save = editor.querySelector('[data-ac=save-photo]');
+    save.hidden = !photoPreview;
+    save.disabled = busy || !photoPreview;
+    const remove = editor.querySelector('[data-ac=remove-photo]');
+    remove.hidden = !saved || !!photoFile || confirmPhotoRemoval;
+    if (!saved) confirmPhotoRemoval = false;
+    editor.querySelector('.ac-photo-confirm').hidden = !confirmPhotoRemoval;
+    const feedback = editor.querySelector('[data-photo-feedback]');
+    feedback.textContent = photoMessage;
+    feedback.classList.toggle('ac-failure', photoFailed);
+    const status = getAccountAvatarStatus();
+    const syncNote = status.error || ({offline: 'Синхронизация фото продолжится при подключении к сети.', pending: 'Фото ожидает синхронизации.', syncing: 'Идёт синхронизация фото.'}[status.phase] || '');
+    editor.querySelector('.ac-photo-sync').hidden = !syncNote;
+    editor.querySelector('[data-photo-sync]').textContent = syncNote;
+    editor.querySelector('[data-ac=retry-photo]').hidden = status.phase !== 'error';
+  }
+
+  function completePhoto(message) {
+    resetPhoto();
+    page = 'profile';
+    draw('[data-ac=photo]');
+    tell(message);
+  }
+
   function settings(info) {
     return `<div class="ac-layout"><section class="ac-card ac-profile">
-      <div class="ac-profile-head"><div class="ac-avatar" aria-hidden="true"></div>
-        <div class="ac-who"><h2 data-name></h2><p data-email></p></div></div>
+      <div class="ac-profile-head"><button type="button" class="ac-photo-trigger" data-ac="photo" aria-label="Фото профиля" aria-expanded="${page === 'photo'}">
+        <span class="ac-avatar" aria-hidden="true"></span><span class="ac-photo-badge" aria-hidden="true">${icon('pencil', 11)}</span>
+      </button><div class="ac-who"><h2 data-name></h2><p data-email></p></div></div>
+      ${page === 'photo' ? photoEditor() : ''}
       <div class="ac-row-list">
         ${editRow('name', 'Изменить имя', 'Как к вам обращаться', 'user-round')}
         ${page === 'name' ? editForm() : ''}
@@ -182,7 +294,7 @@ export function renderAccount(container, { openLegacySync } = {}) {
     const name = getAccountName() || '';
     root.querySelector('[data-name]').textContent = name || 'Личный аккаунт';
     root.querySelector('[data-email]').textContent = auth.email;
-    root.querySelector('.ac-avatar').textContent = (name || auth.email || 'А').trim().slice(0, 1).toLocaleUpperCase('ru-RU');
+    updatePhoto();
   }
 
   function draw(focus) {
@@ -211,6 +323,7 @@ export function renderAccount(container, { openLegacySync } = {}) {
       if (email) email.value = enteredEmail;
       const confirmed = root.querySelector('[data-confirm-email]');
       if (confirmed) confirmed.textContent = enteredEmail;
+      updateResend();
     }
     if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
   }
@@ -220,6 +333,7 @@ export function renderAccount(container, { openLegacySync } = {}) {
     const auth = account();
     if ((auth?.uid || '') !== uid || isAccountLocked() !== locked) {
       enteredEmail = '';
+      resetPhoto();
       page = auth ? 'profile' : 'login';
       busy = false;
       draw();
@@ -233,7 +347,7 @@ export function renderAccount(container, { openLegacySync } = {}) {
     busy = value;
     root.setAttribute('aria-busy', String(value));
     for (const element of root.querySelectorAll('button, input')) element.disabled = value;
-    if (!value) updateStatus();
+    if (!value) { updateStatus(); updatePhoto(); updateResend(); }
   }
 
   async function run(operation, onSuccess) {
@@ -251,6 +365,30 @@ export function renderAccount(container, { openLegacySync } = {}) {
     }
   }
 
+  root.addEventListener('change', async event => {
+    const input = event.target;
+    if (input.id !== 'ac-photo-input' || busy || !account()) return;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    resetPhoto();
+    photoFile = file;
+    photoMessage = 'Готовим миниатюру…';
+    updatePhoto();
+    try {
+      const source = await prepareAccountAvatar(file);
+      if (photoFile !== file || !root.isConnected || page !== 'photo' || !account()) return;
+      photoPreview = source;
+      photoMessage = 'Проверьте миниатюру и сохраните фото.';
+    } catch (error) {
+      if (photoFile !== file || !root.isConnected || page !== 'photo' || !account()) return;
+      photoFile = null;
+      photoFailed = true;
+      photoMessage = errorMessage(error);
+    }
+    updatePhoto();
+  });
+
   root.addEventListener('submit', event => {
     event.preventDefault();
     if (busy) return;
@@ -264,9 +402,14 @@ export function renderAccount(container, { openLegacySync } = {}) {
         form.elements.name.focus();
         return;
       }
-      run(() => form.dataset.form === 'signup'
-        ? accountSignup(enteredEmail, value('password'), value('name').trim())
-        : accountLogin(enteredEmail, value('password')), result => {
+      run(async () => {
+        if (form.dataset.form === 'signup') return accountSignup(enteredEmail, value('password'), value('name').trim());
+        try { return await accountLogin(enteredEmail, value('password')); }
+        catch (error) {
+          if (error?.code === 'email_not_confirmed') return {confirmationRequired: true};
+          throw error;
+        }
+      }, result => {
         if (result?.confirmationRequired) {
           page = 'confirmation';
           draw('[data-title]');
@@ -295,6 +438,44 @@ export function renderAccount(container, { openLegacySync } = {}) {
   root.addEventListener('click', event => {
     const key = event.target.closest('button[data-ac]')?.dataset.ac;
     if (!key || busy) return;
+    if (key === 'resend' && page === 'confirmation') {
+      const email = enteredEmail;
+      const keyEmail = email.toLowerCase();
+      if ((resendUntil.get(keyEmail) || 0) > Date.now()) return;
+      run(async () => {
+        await resendAccountConfirmation(email);
+        const now = Date.now();
+        for (const [address, until] of resendUntil) {
+          if (until <= now) resendUntil.delete(address);
+        }
+        resendUntil.set(keyEmail, now + resendDelay);
+      }, () => {
+        updateResend();
+        tell('Запрос принят. Если адрес ожидает подтверждения, проверьте почту и папку «Спам».');
+      });
+      return;
+    }
+    if (key === 'save-photo' && photoFile && photoPreview) {
+      run(() => setAccountAvatar(photoFile), () => completePhoto('Фото сохранено.'));
+      return;
+    }
+    if (key === 'remove-photo' || key === 'keep-photo') {
+      confirmPhotoRemoval = key === 'remove-photo';
+      updatePhoto();
+      root.querySelector(confirmPhotoRemoval ? '[data-ac=keep-photo]' : '[data-ac=remove-photo]')?.focus({preventScroll:true});
+      return;
+    }
+    if (key === 'confirm-remove-photo' && confirmPhotoRemoval) {
+      run(removeAccountAvatar, () => completePhoto('Фото удалено.'));
+      return;
+    }
+    if (key === 'retry-photo') { run(syncAccountAvatarNow, () => { updatePhoto(); tell('Фото синхронизировано.'); }); return; }
+    if (key === 'photo' && page === 'photo') {
+      resetPhoto();
+      page = 'profile';
+      draw('[data-ac=photo]');
+      return;
+    }
     if (key === 'legacy') { openLegacySync?.(); return; }
     if (key === 'sync') { run(syncAccountNow, () => { updateStatus(); tell('Данные обновлены.'); }); return; }
     if (key === 'import') {
@@ -310,14 +491,15 @@ export function renderAccount(container, { openLegacySync } = {}) {
     const email = root.querySelector('#ac-email');
     if (email) enteredEmail = email.value;
     const initiator = page;
+    resetPhoto();
     page = key;
-    const focus = { login: '#ac-email', signup: '#ac-name', name: '#ac-name', password: '#ac-current-password',
+    const focus = { photo: '#ac-photo-input', login: '#ac-email', signup: '#ac-name', name: '#ac-name', password: '#ac-current-password',
       transfer: '[data-ac=import]', logout: '[data-ac=profile]', profile: `[data-ac="${initiator}"]` };
     draw(focus[page]);
   });
 
   const controller = new AbortController();
-  for (const event of ['online','offline','kopeyka:account-sync-status','kopeyka:account-profile-changed','kopeyka:account-auth-changed']) {
+  for (const event of ['online','offline','kopeyka:account-sync-status','kopeyka:account-profile-changed','kopeyka:account-auth-changed','kopeyka:account-avatar-changed','kopeyka:account-avatar-status']) {
     window.addEventListener(event, refresh, {signal: controller.signal});
   }
   const observer = new MutationObserver(() => {
@@ -325,6 +507,8 @@ export function renderAccount(container, { openLegacySync } = {}) {
   });
   function dispose() {
     disposed = true;
+    clearTimeout(resendTimer);
+    resetPhoto();
     controller.abort();
     observer.disconnect();
     if (mounted.get(container)?.root === root) mounted.delete(container);

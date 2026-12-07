@@ -9,6 +9,7 @@ import { getSyncStatus } from './sync-cloud.js';
 import { activeAccountId, isAccountLocked, isCurrentScope, logicalStorageKey, accountSelectionKey } from './account-scope.js';
 import { getAccountAuth, takeAccountNotice } from './account-auth.js';
 import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
+import { initAccountAvatar } from './account-avatar.js';
 import { renderAccount } from './account-panel.js';
 
 const main = document.querySelector('#main');
@@ -445,7 +446,10 @@ positionControls();
 handleRoute();
 const accountNotice = takeAccountNotice();
 if (accountNotice) tell(accountNotice);
-if (activeAccountId && !requiresLogin()) initAccountSync();
+if (activeAccountId && !requiresLogin()) {
+  initAccountSync();
+  initAccountAvatar();
+}
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }
