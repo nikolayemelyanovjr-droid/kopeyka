@@ -162,6 +162,7 @@ function install(st, state) {
 }
 function authError(status, data) {
   switch (data?.error_code || data?.code || data?.error) {
+    case 'email_address_not_authorized': return safe('Сервис пока отправляет письма только участникам проекта. Для регистрации с другим адресом владелец приложения должен подключить почтовый сервис.');
     case 'email_not_confirmed': return safe('Подтвердите адрес по ссылке из письма и выполните вход.');
     case 'invalid_credentials': case 'invalid_grant': return safe('Проверьте адрес и пароль.');
     case 'user_already_exists': case 'email_exists': return safe('Этот адрес уже зарегистрирован. Выполните вход.');
