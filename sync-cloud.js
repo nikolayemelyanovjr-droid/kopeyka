@@ -1,4 +1,9 @@
 import { applyLedger, canonicalLedger, captureLedger, mergeLedgers, validateLedger } from './sync-ledger.js';
+import { activeAccountId, isAccountLocked, isCurrentScope } from './account-scope.js';
+
+function permitsLegacyWallet() {
+  return !activeAccountId && !isAccountLocked() && isCurrentScope();
+}
 
 const REPOSITORY = 'nikolayemelyanovjr-droid/kopeyka-sync-private';
 const FILE = 'wallet-v1.json';
@@ -60,6 +65,7 @@ function codeInput(value) {
   return code;
 }
 function readConnection() {
+  if (!permitsLegacyWallet()) return null;
   const c = readStored(CONNECTION);
   return c && validToken(c.token) && isPairingCode(c.code) && typeof c.id === 'string'
     && Number.isSafeInteger(c.repoId) && c.repoId > 0 ? c : null;
@@ -166,7 +172,7 @@ function status(next, error = '') {
   window.dispatchEvent(new Event('kopeyka:sync-status'));
 }
 function ensureCurrent(job) {
-  if (job !== active || job.controller.signal.aborted || !sameConnection(readConnection(), job.expected)) throw cancelled();
+  if (!permitsLegacyWallet() || job !== active || job.controller.signal.aborted || !sameConnection(readConnection(), job.expected)) throw cancelled();
 }
 
 // Only these two fixed URLs receive the bearer token. Redirects and browser cookies are disabled.
@@ -297,6 +303,7 @@ function schedule(delay = 850) {
   timer = setTimeout(() => { syncNow().catch(() => {}); }, delay);
 }
 async function run(mode, token, code, recovery = []) {
+  if (!permitsLegacyWallet()) throw cancelled();
   if (active) throw new SyncError('Дождитесь окончания текущей синхронизации.');
   const previous = connection;
   const id = previous?.id || base64url(crypto.getRandomValues(new Uint8Array(16)));

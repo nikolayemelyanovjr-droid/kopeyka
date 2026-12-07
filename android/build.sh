@@ -15,6 +15,7 @@ cp "$root/app-icon-192.png" "$work/res/drawable-nodpi/kopeyka.png"
 site_files=(
     index.html app.js charts.js finance.js icons.js reports.js transactions.js usage.js usage-panel.js sw.js
     sync-ledger.js sync-cloud.js sync-panel.js sync.css
+    account-scope.js account-config.js account-auth.js account-sync.js account-panel.js account.css
     styles.css reports.css transactions.css manifest.webmanifest
     kopeyka-coins.svg app-icon.svg
     app-icon-192.png app-icon-512.png app-icon-maskable.png lucide-LICENSE
@@ -23,7 +24,9 @@ for file in "${site_files[@]}"; do cp "$root/$file" "$work/assets/site/"; done
 cp -R "$root/fonts" "$work/assets/site/"
 "$BUILD_TOOLS/aapt" package -m -f -M "$root/android/AndroidManifest.xml" \
     -J "$work/gen" -I "$ANDROID_JAR" -S "$work/res" -A "$work/assets" -F "$work/package.apk"
-src=("$root/android/src/ru/kopeyka/finance/MainActivity.java" "$work/gen/ru/kopeyka/finance/R.java")
+generated="$work/gen/ru/kopeyka/finance"
+python3 "$root/android/configure_backend.py" "$work/assets/site/account-config.js" "$generated/AccountBackend.java"
+src=("$root/android/src/ru/kopeyka/finance/MainActivity.java" "$generated/R.java" "$generated/AccountBackend.java")
 if [[ -n "${ECJ_JAR:-}" ]]; then
     java -jar "$ECJ_JAR" -nowarn -8 -encoding UTF-8 -bootclasspath "$ANDROID_JAR" -d "$work/classes" "${src[@]}"
 else
