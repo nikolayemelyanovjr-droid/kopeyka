@@ -1,5 +1,7 @@
 import { categories, dateKey, inRange, money, periodTitle, rangeFor, shiftPeriod, totals } from './finance.js';
 import { icon } from './icons.js';
+import { recordUsage } from './usage.js';
+import { createUsagePanel } from './usage-panel.js';
 
 const periods = { day: 'День', week: 'Неделя', month: 'Месяц', year: 'Год' };
 const previousLabels = {
@@ -99,6 +101,7 @@ export function renderReports(container, transactions, initial = {}) {
   let comparison = 'previous';
   let customAnchor = shiftPeriod(period, anchor, -1);
   let categoryType = 'expense';
+  const usagePanel = createUsagePanel();
 
   function render(focusAction) {
     const other = comparison === 'previous' ? shiftPeriod(period, anchor, -1) : customAnchor;
@@ -144,12 +147,19 @@ export function renderReports(container, transactions, initial = {}) {
       </section>
     </div>`;
 
+    const heading = container.querySelector('.rp-heading');
+    heading.append(usagePanel.toggle);
+    heading.after(usagePanel.panel);
+    usagePanel.refresh();
     container.querySelector('.rp-category-list').append(categoryRows(currentList, previousList, categoryType));
     container.querySelector('.rp-report').addEventListener('click', event => {
       const element = event.target.closest('button[data-rp]');
       if (!element) return;
       const action = element.dataset.rp;
-      if (action.startsWith('period-')) period = action.slice(7);
+      if (action.startsWith('period-') && action.slice(7) !== period) {
+        period = action.slice(7);
+        recordUsage('period_' + period);
+      }
       if (action.startsWith('type-')) categoryType = action.slice(5);
       if (action === 'previous' || action === 'next') anchor = shiftPeriod(period, anchor, action === 'next' ? 1 : -1);
       render(action);
@@ -157,7 +167,10 @@ export function renderReports(container, transactions, initial = {}) {
     container.querySelector('.rp-report').addEventListener('change', event => {
       const { value, dataset } = event.target;
       if (dataset.rp === 'comparison') {
-        if (value === 'custom') customAnchor = shiftPeriod(period, anchor, -1);
+        if (value === 'custom' && comparison !== 'custom') {
+          customAnchor = shiftPeriod(period, anchor, -1);
+          recordUsage('custom_compare');
+        }
         comparison = value;
       } else if (dataset.rp === 'main-date' || dataset.rp === 'custom-date') {
         if (value && event.target.validity.valid) {

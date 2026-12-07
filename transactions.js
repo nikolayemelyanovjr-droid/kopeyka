@@ -1,5 +1,6 @@
 import { categories, createCategory, dateKey, getCategoryById, money } from './finance.js';
 import { icon } from './icons.js';
+import { recordUsage } from './usage.js';
 
 const formatShort = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
 const formatFormDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -347,6 +348,7 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
     function saveCategory() {
       try {
         const added = createCategory(type, name.value);
+        recordUsage('category_create');
         lastCategory[type] = added.id;
         setType(type);
         closeCategoryEditor(category);
@@ -497,6 +499,7 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
     });
   }
   dialog.showModal();
+  if (!transaction) recordUsage('form_open');
   amount.focus({ preventScroll: true });
   if (transaction) amount.select();
 }

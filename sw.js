@@ -1,5 +1,5 @@
 const cachePrefix = 'kopeyka-shell-';
-const cacheName = cachePrefix + 'v5';
+const cacheName = cachePrefix + 'v6';
 const scope = self.registration.scope;
 const shell = [
   'index.html',
@@ -7,6 +7,8 @@ const shell = [
   'app.js',
   'charts.js',
   'finance.js',
+  'usage.js',
+  'usage-panel.js',
   'icons.js',
   'transactions.js',
   'transactions.css',

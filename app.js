@@ -3,6 +3,7 @@ import { icon } from './icons.js';
 import { renderBalanceChart } from './charts.js';
 import { openTransaction, renderHistory, renderRows } from './transactions.js';
 import { renderReports } from './reports.js';
+import { recordUsage } from './usage.js';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#primary-nav');
@@ -46,6 +47,7 @@ function edit(transaction = null) {
       const records = getTransactions().filter(item => item.id !== record.id);
       if (transaction?.id.startsWith('demo-')) record.id = 'entry-' + record.id.slice(5);
       saveTransactions([record, ...records]);
+      recordUsage(transaction ? 'edit_save' : record.type === 'income' ? 'save_income' : 'save_expense');
       state.transactions = getTransactions();
       state.anchor = new Date(record.date + 'T12:00:00');
       render();
@@ -165,6 +167,15 @@ function showCategories(breakdown, range) {
   });
 }
 
+function changeDashboardPeriod(next) {
+  if (!Object.hasOwn(periods, next)) return;
+  if (state.period !== next) {
+    state.period = next;
+    recordUsage('period_' + next);
+  }
+  render();
+}
+
 function openPeriodMenu() {
   const wrap = document.querySelector('.period-wrap');
   const button = wrap.querySelector('.period-button');
@@ -183,7 +194,7 @@ function openPeriodMenu() {
     <button class="icon-button" data-step="1" aria-label="Следующий период">${icon('chevron-right',17)}</button></div>`;
   wrap.append(menu);
   button.setAttribute('aria-expanded', 'true');
-  menu.querySelectorAll('[data-period]').forEach(item => item.onclick = () => { state.period = item.dataset.period; render(); });
+  menu.querySelectorAll('[data-period]').forEach(item => item.onclick = () => changeDashboardPeriod(item.dataset.period));
   menu.querySelector('input').onchange = event => { if (event.target.valueAsDate) { state.anchor = new Date(event.target.value + 'T12:00:00'); render(); } };
   menu.querySelectorAll('[data-step]').forEach(item => item.onclick = () => { state.anchor = shiftPeriod(state.period, state.anchor, Number(item.dataset.step)); render(); });
   menu.querySelector('[data-today]').onclick = () => { state.anchor = new Date(); render(); };
@@ -235,7 +246,7 @@ function renderDashboard() {
   main.querySelector('#compare').onclick = () => navigate('reports');
   main.querySelector('#all-categories').onclick = () => showCategories(breakdown, range);
   main.querySelector('#all-operations').onclick = () => { historyRange = null; historyCategory = ''; navigate('operations'); };
-  main.querySelector('#chart-period').onchange = event => { state.period = event.target.value; render(); };
+  main.querySelector('#chart-period').onchange = event => changeDashboardPeriod(event.target.value);
 }
 
 function renderPageHeader(page) {
@@ -305,7 +316,16 @@ nav.addEventListener('click', event => {
     if (getPage() === 'operations') render();
   }
 });
-window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+let lastViewedPage;
+function showPage() {
+  const page = getPage();
+  render();
+  if (page !== lastViewedPage) {
+    lastViewedPage = page;
+    recordUsage('page_' + page);
+  }
+}
+window.addEventListener('hashchange', () => { showPage(); window.scrollTo(0, 0); });
 window.addEventListener('storage', event => {
   if (!event.key || isCategoryStorageKey(event.key)) {
     refreshCategories();
@@ -338,7 +358,7 @@ function positionControls() {
 }
 phoneLayout.addEventListener('change', positionControls);
 positionControls();
-render();
+showPage();
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }
