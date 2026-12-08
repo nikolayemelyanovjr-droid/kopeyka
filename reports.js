@@ -1,4 +1,4 @@
-import { categories, dateKey, inRange, money, periodTitle, rangeFor, shiftPeriod, totals } from './finance.js';
+import { dateKey, getCategoryById, inRange, money, periodTitle, rangeFor, shiftPeriod, totals } from './finance.js';
 import { icon } from './icons.js';
 import { recordUsage } from './usage.js';
 import { createUsagePanel } from './usage-panel.js';
@@ -48,28 +48,22 @@ function metricCard(metric, current, previous, currentTitle, previousTitle) {
   </article>`;
 }
 
-function summarizeCategories(list, type) {
+function categoryRows(current, previous, type, categoryFor) {
   const amounts = new Map();
-  for (const transaction of list) {
-    if (transaction.type === type) {
-      const kopecks = Math.round(transaction.amount * 100);
-      amounts.set(transaction.category, (amounts.get(transaction.category) || 0) + kopecks);
+  for (const [list, key] of [[current, 'value'], [previous, 'reference']]) {
+    for (const transaction of list) {
+      if (transaction.type !== type) continue;
+      const category = categoryFor(transaction);
+      if (!category) continue;
+      let row = amounts.get(category.id);
+      if (!row) {
+        row = { ...category, value: 0, reference: 0 };
+        amounts.set(category.id, row);
+      }
+      row[key] += Math.round(transaction.amount * 100);
     }
   }
-  return amounts;
-}
-
-function categoryRows(current, previous, type) {
-  const values = summarizeCategories(current, type);
-  const references = summarizeCategories(previous, type);
-  const rows = categories.filter(category => category.type === type)
-    .map(category => ({
-      ...category,
-      value: (values.get(category.id) || 0) / 100,
-      reference: (references.get(category.id) || 0) / 100,
-    }))
-    .filter(row => row.value || row.reference)
-    .sort((a, b) => b.value - a.value || b.reference - a.reference);
+  const rows = [...amounts.values()].sort((a, b) => b.value - a.value || b.reference - a.reference || a.name.localeCompare(b.name, 'ru'));
   if (!rows.length) {
     const empty = document.createElement('p');
     empty.className = 'rp-empty';
@@ -85,8 +79,8 @@ function categoryRows(current, previous, type) {
     element.innerHTML = `
       <div class="rp-category-name"><span class="rp-category-icon">${icon(row.icon, 18)}</span><strong></strong></div>
       <div class="rp-bars">
-        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--current" style="width:${row.value / max * 100}%"></div></div><span>${money(row.value)}</span></div>
-        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--previous" style="width:${row.reference / max * 100}%"></div></div><span>${money(row.reference)}</span></div>
+        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--current" style="width:${row.value / max * 100}%"></div></div><span>${money(row.value / 100)}</span></div>
+        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--previous" style="width:${row.reference / max * 100}%"></div></div><span>${money(row.reference / 100)}</span></div>
       </div>`;
     element.querySelector('strong').textContent = row.name;
     if (CSS.supports('color', row.color)) element.style.setProperty('--rp-category-color', row.color);
@@ -98,12 +92,13 @@ function categoryRows(current, previous, type) {
 export function renderReports(container, transactions, initial = {}) {
   let period = Object.hasOwn(periods, initial.period) ? initial.period : 'month';
   let anchor = initialDate(initial.anchor);
-  let comparison = 'previous';
-  let customAnchor = shiftPeriod(period, anchor, -1);
-  let categoryType = 'expense';
-  const usagePanel = createUsagePanel();
+  let comparison = initial.comparison === 'custom' ? 'custom' : 'previous';
+  let customAnchor = initial.previousAnchor ? initialDate(initial.previousAnchor) : shiftPeriod(period, anchor, -1);
+  let categoryType = initial.categoryType === 'income' ? 'income' : 'expense';
+  const usagePanel = initial.showUsage === false ? null : createUsagePanel();
+  const categoryFor = initial.categoryFor || (row => getCategoryById(row.category));
 
-  function render(focusAction) {
+  function updateAmounts() {
     const other = comparison === 'previous' ? shiftPeriod(period, anchor, -1) : customAnchor;
     const currentTitle = periodTitle(period, anchor);
     const previousTitle = periodTitle(period, other);
@@ -111,6 +106,15 @@ export function renderReports(container, transactions, initial = {}) {
     const previousList = inRange(transactions, rangeFor(period, other));
     const currentTotals = totals(currentList);
     const previousTotals = totals(previousList);
+    container.querySelector('.rp-metrics').innerHTML = metrics.map(metric =>
+      metricCard(metric, currentTotals, previousTotals, currentTitle, previousTitle)).join('');
+    container.querySelector('.rp-category-list').replaceChildren(categoryRows(currentList, previousList, categoryType, categoryFor));
+  }
+
+  function render(focusAction) {
+    const other = comparison === 'previous' ? shiftPeriod(period, anchor, -1) : customAnchor;
+    const currentTitle = periodTitle(period, anchor);
+    const previousTitle = periodTitle(period, other);
     const periodButtons = Object.entries(periods).map(([key, label]) =>
       `<button type="button" data-rp="period-${key}" aria-pressed="${key === period}">${label}</button>`).join('');
 
@@ -134,7 +138,7 @@ export function renderReports(container, transactions, initial = {}) {
           </div>
         </div>
       </section>
-      <div class="rp-metrics">${metrics.map(metric => metricCard(metric, currentTotals, previousTotals, currentTitle, previousTitle)).join('')}</div>
+      <div class="rp-metrics"></div>
       <section class="rp-breakdown">
         <div class="rp-category-heading"><h2>Сравнение по категориям</h2>
           <div class="rp-segment rp-segment--small" role="group" aria-label="Тип операций по категориям">
@@ -147,18 +151,20 @@ export function renderReports(container, transactions, initial = {}) {
       </section>
     </div>`;
 
-    const heading = container.querySelector('.rp-heading');
-    heading.append(usagePanel.toggle);
-    heading.after(usagePanel.panel);
-    usagePanel.refresh();
-    container.querySelector('.rp-category-list').append(categoryRows(currentList, previousList, categoryType));
+    if (usagePanel) {
+      const heading = container.querySelector('.rp-heading');
+      heading.append(usagePanel.toggle);
+      heading.after(usagePanel.panel);
+      usagePanel.refresh();
+    }
+    updateAmounts();
     container.querySelector('.rp-report').addEventListener('click', event => {
       const element = event.target.closest('button[data-rp]');
       if (!element) return;
       const action = element.dataset.rp;
       if (action.startsWith('period-') && action.slice(7) !== period) {
         period = action.slice(7);
-        recordUsage('period_' + period);
+        if (usagePanel) recordUsage('period_' + period);
       }
       if (action.startsWith('type-')) categoryType = action.slice(5);
       if (action === 'previous' || action === 'next') anchor = shiftPeriod(period, anchor, action === 'next' ? 1 : -1);
@@ -169,7 +175,7 @@ export function renderReports(container, transactions, initial = {}) {
       if (dataset.rp === 'comparison') {
         if (value === 'custom' && comparison !== 'custom') {
           customAnchor = shiftPeriod(period, anchor, -1);
-          recordUsage('custom_compare');
+          if (usagePanel) recordUsage('custom_compare');
         }
         comparison = value;
       } else if (dataset.rp === 'main-date' || dataset.rp === 'custom-date') {
@@ -183,7 +189,12 @@ export function renderReports(container, transactions, initial = {}) {
       render(dataset.rp);
     });
     if (focusAction) container.querySelector(`[data-rp="${focusAction}"]`)?.focus({ preventScroll: true });
+    initial.onChange?.({ period, anchor: new Date(anchor), previousAnchor: new Date(other), comparison, categoryType });
   }
 
   render();
+  return updatedTransactions => {
+    transactions = updatedTransactions;
+    updateAmounts();
+  };
 }

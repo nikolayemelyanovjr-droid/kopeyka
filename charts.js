@@ -8,7 +8,7 @@ const cleanup = new WeakMap();
 let chartId = 0;
 
 const shortDate = date => date.getDate() + " " + shortMonth.format(date).replace(/\.$/, "");
-const entryTime = entry => new Date(entry.date + "T" + entry.time).getTime();
+const entryTime = entry => new Date(entry.date + "T" + (entry.time || "00:00")).getTime();
 const entryChange = entry => Math.round(entry.amount * 100) * (entry.type === "income" ? 1 : -1);
 
 function intradayMonth(start, until, list) {
@@ -44,7 +44,7 @@ function chartBuckets(period, anchor, list) {
   const now = new Date();
   const latestEntry = list.reduce((latest, entry) => Math.max(latest, entryTime(entry)), start.getTime());
   const latest = now >= start && now < end ? new Date(Math.max(now.getTime(), latestEntry)) : end;
-  if (period === "month" && latest.getDate() <= 10) return intradayMonth(start, latest, list);
+  if (list.length && period === "month" && latest.getDate() <= 10) return intradayMonth(start, latest, list);
 
   const byBucket = new Map();
   const getKey = (date, hour) => {
@@ -52,7 +52,7 @@ function chartBuckets(period, anchor, list) {
     return period === "year" ? date.slice(0, 7) : date;
   };
   for (const entry of list) {
-    const key = getKey(entry.date, Number(entry.time.slice(0, 2)));
+    const key = getKey(entry.date, Number((entry.time || "00:00").slice(0, 2)));
     byBucket.set(key, (byBucket.get(key) || 0) + entryChange(entry));
   }
   const buckets = [];
@@ -169,12 +169,12 @@ function balanceLine(points) {
   return path;
 }
 
-export function renderBalanceChart(container, list, period, anchor) {
+export function renderBalanceChart(container, list, period, anchor, openingKopecks = 0) {
   cleanup.get(container)?.();
   const stage = document.createElement("div");
   stage.style.cssText = "position:relative;width:100%;height:100%;min-height:183px;box-sizing:border-box;";
   container.replaceChildren(stage);
-  if (!list.length) {
+  if (!list.length && !openingKopecks) {
     stage.style.display = "grid";
     stage.style.placeItems = "center";
     stage.style.color = "#716d7c";
@@ -184,6 +184,9 @@ export function renderBalanceChart(container, list, period, anchor) {
   }
 
   const buckets = chartBuckets(period, anchor, list);
+  if (openingKopecks) {
+    for (const point of buckets) point.value = (openingKopecks + Math.round(point.value * 100)) / 100;
+  }
   const ticks = axisTicks(buckets);
   const gradient = "balance-fill-" + ++chartId;
   stage.tabIndex = 0;

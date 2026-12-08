@@ -13,7 +13,7 @@ cp -R "$root/android/res/." "$work/res/"
 cp "$root/app-icon-maskable.png" "$work/res/drawable-nodpi/icon_face.png"
 cp "$root/app-icon-192.png" "$work/res/drawable-nodpi/kopeyka.png"
 site_files=(
-    index.html app.js charts.js finance.js icons.js reports.js transactions.js usage.js usage-panel.js sw.js
+    index.html app.js overview.js charts.js finance.js icons.js reports.js transactions.js usage.js usage-panel.js sw.js
     sync-ledger.js sync-cloud.js sync-panel.js sync.css
     account-scope.js account-config.js account-auth.js account-sync.js account-panel.js account-avatar.js account.css
     family-sync.js family-panel.js family.css

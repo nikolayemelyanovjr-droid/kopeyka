@@ -1,7 +1,7 @@
-import { categories, dateKey, getTransactions, inRange, isCategoryStorageKey, money, periodTitle, rangeFor, refreshCategories, saveTransactions, shiftPeriod, totals } from './finance.js';
+import { dateKey, getTransactions, inRange, isCategoryStorageKey, periodTitle, refreshCategories, saveTransactions, shiftPeriod } from './finance.js';
 import { icon } from './icons.js';
-import { renderBalanceChart } from './charts.js';
-import { openTransaction, renderHistory, renderRows } from './transactions.js';
+import { overviewPeriods as periods, renderOverview } from './overview.js';
+import { openTransaction, renderHistory } from './transactions.js';
 import { renderReports } from './reports.js';
 import { recordUsage } from './usage.js';
 import { mountSyncPanel } from './sync-panel.js';
@@ -27,7 +27,6 @@ const pages = {
 function requiresLogin() {
   return isAccountLocked() || !isCurrentScope() || Boolean(activeAccountId && getAccountAuth()?.uid !== activeAccountId);
 }
-const periods = { day: 'День', week: 'Неделя', month: 'Месяц', year: 'Год' };
 function visibleTransactions() {
   if (requiresLogin()) return [];
   const records = getTransactions();
@@ -143,109 +142,11 @@ function edit(transaction = null) {
   });
 }
 
-function plural(count, one, few, many) {
-  const category = new Intl.PluralRules('ru-RU').select(count);
-  return category === 'one' ? one : category === 'few' ? few : many;
-}
-
-function amountMarkup(value, className = 'stat-value') {
-  const amount = money(value);
-  const number = amount.slice(0, -2);
-  return `<strong class="${className}${amount.length > 11 ? ' long-value' : ''}" style="--value-length:${amount.length}">${number}&nbsp;<span class="currency">₽</span></strong>`;
-}
-
-function activityBars(records, range, type) {
-  const values = Array(12).fill(0);
-  const start = range.start.getTime();
-  const now = Date.now();
-  let end = range.end.getTime();
-  if (now > start && now < end) end = now;
-  const dated = records.map(item => ({
-    amount: item.amount, time: new Date(item.date + 'T' + item.time + ':00').getTime()
-  }));
-  for (const entry of dated) end = Math.max(end, entry.time);
-  for (const entry of dated) {
-    const index = Math.min(11, Math.floor((entry.time - start) / Math.max(1, end - start) * 12));
-    values[index] += entry.amount;
-  }
-  const max = Math.max(...values, 1);
-  const bars = values.map((amount, i) => {
-    const height = amount ? Math.max(3, amount / max * 30) : 2;
-    return `<rect x="${i * 7}" y="${32 - height}" width="4" height="${height}" rx="2" opacity="${amount ? 1 : .24}"/>`;
-  }).join('');
-  return `<svg class="activity-bars" viewBox="0 0 82 32" role="img" aria-label="${type === 'income' ? 'Поступления' : 'Списания'} в течение периода">${bars}</svg>`;
-}
-
-function flowCard(type, records, value, range) {
-  const incoming = type === 'income';
-  const label = incoming ? 'Доходы' : 'Расходы';
-  const count = records.length;
-  const noun = incoming ? plural(count, 'поступление', 'поступления', 'поступлений') : plural(count, 'списание', 'списания', 'списаний');
-  return `<article class="stat-card flow-card stat-${type}">
-    <div class="flow-icon">${icon(incoming ? 'arrow-down-left' : 'arrow-up-right', 21)}</div>
-    <div class="flow-body"><span class="stat-label">${label}</span>${amountMarkup(value)}</div>
-    <div class="flow-activity">${activityBars(records, range, type)}<span class="flow-count">${count} ${noun}</span></div>
-  </article>`;
-}
-
-function expenseBreakdown(list) {
-  return categories.filter(category => category.type === 'expense').map(category => ({
-    ...category,
-    amount: totals(list.filter(item => item.category === category.id)).expense,
-  })).filter(category => category.amount > 0).sort((a, b) => b.amount - a.amount);
-}
-
-function donutCategories(list) {
-  if (list.length <= 5) return list;
-  const amount = list.slice(4).reduce((total, item) => total + item.amount, 0);
-  return [...list.slice(0, 4), { name: 'Остальное', color: '#c5c6d3', amount }];
-}
-
-function donut(shown, sum) {
-  let offset = 0;
-  const segments = shown.map(item => {
-    const share = item.amount / sum * 100;
-    const gap = shown.length === 1 ? 0 : Math.min(1.2, share * .14);
-    const start = offset + gap / 2;
-    offset += share;
-    return `<circle cx="92" cy="92" r="72" pathLength="100" fill="none" stroke="${item.color}"
-      stroke-width="22" stroke-dasharray="${share - gap} ${100 - share + gap}" stroke-dashoffset="-${start}" transform="rotate(-90 92 92)"/>`;
-  }).join('');
-  const fullAmount = money(sum);
-  const centerText = fullAmount.length > 11
-    ? new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(sum) + ' ₽'
-    : fullAmount;
-  const size = Math.min(20, 177 / centerText.length);
-  return `<svg class="breakdown-donut" viewBox="0 0 184 184" role="img" aria-label="Расходы по категориям, всего ${fullAmount}">
-    ${segments || '<circle cx="92" cy="92" r="72" stroke="#eeecf3" stroke-width="22" fill="none"/>'}
-    <text x="92" y="85" text-anchor="middle" fill="#747482" font-family="inherit" font-size="12">Всего</text>
-    <text x="92" y="108" text-anchor="middle" fill="#252438" font-family="inherit" font-size="${size}" font-weight="650" letter-spacing="-.7">${centerText}</text>
-    </svg><div class="donut-key">${shown.length ? shown.map(item => `<div class="key-item"><i class="key-swatch" style="background:${item.color}"></i><span class="key-name"></span><b>${Math.round(item.amount / sum * 100)}%</b></div>`).join('') : '<span class="empty-compact">Расходов пока нет</span>'}</div>`;
-}
-
 function showDialog(title, body, buttons = '') {
   dialog.innerHTML = `<header class="utility-head"><h2 id="utility-title">${title}</h2><button type="button" class="icon-button" aria-label="Закрыть" data-close>${icon('x', 17)}</button></header>${body}${buttons}`;
   dialog.setAttribute('aria-labelledby', 'utility-title');
   dialog.querySelectorAll('[data-close]').forEach(button => button.onclick = () => dialog.close());
   dialog.showModal();
-}
-
-function showCategories(breakdown, range) {
-  const rows = breakdown.map(category => `<button class="detail-row" type="button">
-    <i class="key-swatch" style="background:${category.color}"></i><span class="detail-name"></span><b>${money(category.amount)}</b>${icon('chevron-right', 15)}
-  </button>`).join('');
-  showDialog('Расходы по категориям', rows || '<p>За выбранный период расходов пока нет.</p>');
-  dialog.querySelectorAll('.detail-row').forEach((button, index) => {
-    const category = breakdown[index];
-    button.dataset.category = category.id;
-    button.querySelector('.detail-name').textContent = category.name;
-    button.onclick = () => {
-      historyRange = range;
-      historyCategory = button.dataset.category;
-      dialog.close();
-      navigate('operations');
-    };
-  });
 }
 
 function changeDashboardPeriod(next) {
@@ -282,52 +183,22 @@ function openPeriodMenu() {
 }
 
 function renderDashboard() {
-  const { period, anchor } = state;
-  const range = rangeFor(period, anchor);
-  const list = inRange(state.transactions, range);
-  const { income, expense, net } = totals(list);
-  const breakdown = expenseBreakdown(list);
-  const slices = donutCategories(breakdown);
-  const selectOptions = Object.entries(periods).map(([key,label]) => `<option value="${key}" ${key === period ? 'selected' : ''}>${label}</option>`).join('');
-  const n = list.length;
-  main.innerHTML = `<section class="stat-grid" aria-label="Итоги периода">
-      <article class="stat-card stat-balance">
-        <div class="balance-copy">
-          <div class="balance-label"><span>${icon('wallet',17)}</span>Баланс за период</div>
-          ${amountMarkup(net)}
-          <div class="balance-foot">${icon('receipt-text', 14)}${n} ${plural(n, 'операция', 'операции', 'операций')}</div>
-        </div>
-        <img class="balance-art" src="./kopeyka-coins.svg" alt="" width="266" height="232" fetchpriority="high">
-      </article>
-      ${flowCard('income', list.filter(item => item.type === 'income'), income, range)}
-      ${flowCard('expense', list.filter(item => item.type === 'expense'), expense, range)}
-    </section>
-    <div class="analytics-grid">
-      <section class="panel balance-panel">
-        <header class="panel-head"><h2>Динамика баланса</h2>
-        <label class="compact-select"><select id="chart-period" aria-label="Период обзора">${selectOptions}</select>${icon('chevron-down',12)}</label></header>
-        <div class="plot-label"><i class="line-key"></i>Баланс, ₽</div><div id="balance-chart"></div>
-        <button class="panel-foot" id="compare"><span>${icon('arrow-left-right',16)}Сравнить периоды</span>${icon('arrow-right',16)}</button>
-      </section>
-      <section class="panel expense-panel">
-        <header class="panel-head"><h2>Расходы по категориям</h2></header>
-        <div class="donut-body">${donut(slices, expense)}</div>
-        <button class="panel-foot" id="all-categories"><span>${icon('layers',16)}Все категории</span>${icon('arrow-right',16)}</button>
-      </section>
-    </div>
-    <section class="panel recent-panel">
-      <header class="panel-head recent-head"><h2>Последние операции</h2><button id="all-operations" class="panel-link" aria-label="Все операции"><span class="all-desktop">Все операции</span><span class="all-mobile">Все</span> ${icon('arrow-right',15)}</button></header>
-      <div class="recent-list"></div>
-    </section>`;
-  main.querySelectorAll('.key-name').forEach((label, index) => {
-    label.textContent = slices[index].name;
+  renderOverview(main, {
+    transactions: state.transactions, period: state.period, anchor: state.anchor,
+    onPeriodChange: changeDashboardPeriod,
+    onReports: () => navigate('reports'),
+    onTransaction: edit,
+    onOperations() {
+      historyRange = null;
+      historyCategory = '';
+      navigate('operations');
+    },
+    onCategory(categoryId, range) {
+      historyRange = range;
+      historyCategory = categoryId;
+      navigate('operations');
+    },
   });
-  renderBalanceChart(document.querySelector('#balance-chart'), list, period, anchor);
-  main.querySelector('.recent-list').append(renderRows(list, edit));
-  main.querySelector('#compare').onclick = () => navigate('reports');
-  main.querySelector('#all-categories').onclick = () => showCategories(breakdown, range);
-  main.querySelector('#all-operations').onclick = () => { historyRange = null; historyCategory = ''; navigate('operations'); };
-  main.querySelector('#chart-period').onchange = event => changeDashboardPeriod(event.target.value);
 }
 
 function renderPageHeader(page) {

@@ -137,7 +137,7 @@ a { color: inherit; text-decoration: none; }
 .compact-select svg { position: absolute; right: 8px; pointer-events: none; color: #848091; }
 .plot-label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; margin: 15px 24px 2px; }
 .line-key { width: 13px; height: 3px; background: #9473db; border-radius: 4px; }
-#balance-chart { height: 187px; position: relative; margin: 1px 18px 12px; }
+.overview-chart { height: 187px; position: relative; margin: 1px 18px 12px; }
 .panel-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 43px; padding: 10px 22px; margin-top: auto; border: 0; border-top: 1px solid #eeedf2; background: #fff; color: #7255ac; font-size: 12px; font-weight: 550; }
 .panel-foot > span, .panel-link { display: inline-flex; align-items: center; gap: 8px; }
 .panel-foot:hover, .panel-link:hover { background: #faf8ff; }
@@ -163,6 +163,12 @@ a { color: inherit; text-decoration: none; }
 .utility-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 15px; }
 .utility-head h2 { font-size: 21px; font-weight: 650; letter-spacing: -.04em; }
 .utility-dialog p { color: #696777; font-size: 14px; line-height: 1.55; }
+.overview-dialog .utility-head h2 { overflow-wrap: anywhere; min-width: 0; }
+.overview-dialog .icon-button { flex: 0 0 auto; }
+.overview-details { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 12px 15px; margin: 0; font-size: 14px; }
+.overview-details dt { color: var(--muted); }
+.overview-details dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.overview-dialog .outlined-button { margin-top: 12px; }
 .utility-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 21px; }
 .detail-row { display: flex; width: 100%; align-items: center; gap: 10px; padding: 15px 2px; border: 0; border-top: 1px solid #eeedf2; background: transparent; font-size: 14px; text-align: left; }
 .detail-row .detail-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -173,7 +179,7 @@ a { color: inherit; text-decoration: none; }
 @media (min-width: 1570px) {
   :root { --rail: 246px; }
   .stat-balance { min-height: 215px; }
-  #balance-chart { height: 214px; }
+  .overview-chart { height: 214px; }
 }
 @media (min-width: 761px) and (max-width: 1150px) {
   :root { --rail: 78px; }
@@ -278,7 +284,7 @@ a { color: inherit; text-decoration: none; }
   .panel h2 { font-size: 18px; }
   .compact-select select { font-size: 11px; padding: 8px 24px 8px 10px; }
   .plot-label { margin: 12px 18px 0; }
-  #balance-chart { height: 183px; margin: 0 13px 9px; }
+  .overview-chart { height: 183px; margin: 0 13px 9px; }
   .panel-foot { min-height: 43px; padding: 9px 16px; }
   .donut-body { padding: 16px; gap: 20px; }
   .recent-head { padding: 13px 16px 7px; }

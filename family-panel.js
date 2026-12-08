@@ -1,15 +1,14 @@
 import { icon } from './icons.js';
 import { dateKey, money, periodTitle, rangeFor, shiftPeriod } from './finance.js';
+import { renderOverview } from './overview.js';
+import { renderReports } from './reports.js';
 import {
   createFamily, createFamilyInvite, getFamilyState, joinFamily, leaveFamily,
-  removeFamilyMember, syncFamilyNow,
+  removeFamilyMember, syncFamilyNow, updateFamilyProfile,
 } from './family-sync.js';
 
 const mounted = new WeakMap();
 const shareBase = 'https://nikolayemelyanovjr-droid.github.io/kopeyka/';
-const periodLabels = { day: 'День', week: 'Неделя', month: 'Месяц', year: 'Год' };
-const typeLabels = { income: 'Доходы', expense: 'Расходы' };
-const shades = ['#8768d7','#71a995','#d59476','#97a4d5','#c597b0','#a4a7b3'];
 const shareNotice = 'Участники увидят имя, даты, категории и суммы ваших личных операций, включая прежние. У операций, записанных до подключения семьи, описания по умолчанию скрыты. В новых операциях описание видно семье, если вы не отметите «Скрыть описание от семьи». Фото профиля и электронная почта остаются приватными.';
 
 function escaped(value) {
@@ -35,26 +34,6 @@ function share(part, total) { return percentage.format(asPercent(part, total)) +
 function minor(value) { return Math.round(Number(value) * 100); }
 function amount(cents) { return money(cents / 100); }
 
-function metric(title, value, symbol, tone) {
-  return `<div class="fm-metric"><span class="fm-metric-heading"><i class="fm-icon fm-${tone}">${icon(symbol, 18)}</i>${title}</span>
-    <strong>${escaped(amount(value))}</strong></div>`;
-}
-
-function categoryCard(type, rows, total) {
-  const sums = new Map();
-  for (const row of rows) {
-    if (row.type !== type) continue;
-    const label = row.categoryName || 'Другое';
-    sums.set(label, (sums.get(label) || 0) + minor(row.amount));
-  }
-  const lines = [...sums].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ru'));
-  const content = lines.map(([name, value], i) => `<div class="fm-category">
-    <div><b>${escaped(name)}</b><span>${escaped(amount(value))} <small>· ${share(value, total)}</small></span></div>
-    <div class="fm-track"><i style="width:${asPercent(value, total)}%;background:${shades[i % shades.length]}"></i></div></div>`).join('');
-  return `<section class="fm-card fm-categories"><h3>${typeLabels[type]} по категориям</h3>
-    ${content || '<p class="fm-empty">За этот период операций нет.</p>'}</section>`;
-}
-
 function peopleReport(members, rows, sums, uid) {
   const byId = new Map(members.map(m => [m.id, { income: 0, expense: 0 }]));
   for (const row of rows) {
@@ -71,65 +50,67 @@ function peopleReport(members, rows, sums, uid) {
 }
 
 function financialRows(state) {
-  const rows = state.transactions.map(row => ({...row, transfer: false}));
-  for (const transfer of state.transfers) {
-    for (const [type,ownerId] of [['expense',transfer.fromId],['income',transfer.toId]]) {
-      rows.push({ id: transfer.id + '-' + type, ownerId, type, amount: transfer.amount,
-        date: transfer.date, time: transfer.time || '', categoryName: 'Семейный перевод',
-        note: transfer.note || '', hidden: false, transfer: true });
+  const members = new Map(state.members.map(m => [m.id, m.name || 'Участник']));
+  const categories = new Map();
+  const rows = [];
+  function add(row) {
+    if (!members.has(row.ownerId)) return;
+    const type = row.type;
+    const name = (row.categoryName || 'Другое').normalize('NFKC').trim().replace(/\s+/gu, ' ') || 'Другое';
+    const canonicalName = name.toLocaleLowerCase('ru-RU');
+    const id = 'family-' + type + '-' + [...canonicalName].map(c => c.codePointAt(0).toString(36)).join('-');
+    if (!categories.has(id)) categories.set(id, {
+      id, type, name, icon: row.categoryIcon || (type === 'income' ? 'banknote' : 'tag'),
+      color: /^#[a-f0-9]{6}$/i.test(row.categoryColor) ? row.categoryColor : '#aa9dcc',
+    });
+    const category = categories.get(id);
+    rows.push({ ...row, category: id, categoryName: category.name, categoryIcon: category.icon,
+      categoryColor: category.color, familyCategory: category, ownerName: members.get(row.ownerId),
+      note: row.hidden ? '' : row.note || '' });
+  }
+  for (const row of state.transactions) add({ ...row, id: row.ownerId + ':' + row.id, transfer: false });
+  for (const move of state.transfers) {
+    for (const [type,ownerId,other] of [['expense',move.fromId,move.toId],['income',move.toId,move.fromId]]) {
+      add({id: 'transfer:' + move.id + ':' + type, ownerId, type, amount: move.amount, date: move.date,
+        time: move.time || '', categoryName: 'Перевод семье', categoryIcon:'arrow-left-right', categoryColor:'#ae9bd8',
+        note: (type === 'expense' ? 'Перевод для ' : 'Перевод от ') + (members.get(other) || 'участника семьи'), hidden:false, transfer:true});
     }
   }
-  for (const [index, transfer] of (state.archivedTransfers || []).entries()) {
-    rows.push({id:'archived-'+index, ownerId:transfer.ownerId, type:transfer.type, amount:transfer.amount,
-      date:transfer.date, time:'', categoryName:'Семейный перевод', note:'', hidden:true, transfer:true});
+  for (const move of state.archivedTransfers || []) {
+    add({id:'archived:' + [move.ownerId, move.type, move.date].join(':'), ownerId:move.ownerId, type:move.type, amount:move.amount, date:move.date, time:'00:00',
+      categoryName:'Перевод семье', categoryIcon:'arrow-left-right', categoryColor:'#ae9bd8', hidden:true, transfer:true});
   }
-  return rows.sort((a,b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '') || String(b.id).localeCompare(String(a.id)));
-}
-
-function reportMarkup(state, period, anchor, memberId, limit) {
-  const {start,end} = rangeFor(period, anchor);
-  const first = dateKey(start), last = dateKey(end);
-  const currentMembers = new Set(state.members.map(member => member.id));
-  const history = financialRows(state).filter(row => row.date <= last && currentMembers.has(row.ownerId)
-    && (!memberId || row.ownerId === memberId));
-  const balance = history.reduce((sum,row) => sum + (row.type === 'expense' ? -1 : 1) * minor(row.amount), 0);
-  const rows = history.filter(row => row.date >= first && (memberId || !row.transfer));
-  const sums = { income: 0, expense: 0 };
-  for (const row of rows) sums[row.type] += minor(row.amount);
-  const names = new Map(state.members.map(m => [m.id,m.name || 'Участник']));
-  const txns = rows.slice(0, limit).map(row => {
-    const category = row.categoryName || 'Другое';
-    const value = (row.type === 'expense' ? '−' : '+') + money(row.amount);
-    const date = row.date.split('-').reverse().join('.');
-    const secondary = [row.note ? category : '', names.get(row.ownerId), date].filter(Boolean).join(' · ');
-    return `<div class="fm-tx${row.hidden ? ' fm-tx-private' : ''}">
-      <div><b>${escaped(!row.hidden && row.note ? row.note : category)}</b>${row.hidden ? '' : `<small>${escaped(secondary)}</small>`}</div>
-      <strong class="${row.type === 'income' ? 'fm-positive' : ''}">${escaped(value)}</strong></div>`;
-  }).join('');
-  return `<div class="fm-metrics">${metric('Доходы',sums.income,'arrow-down-left','green')}${metric('Расходы',sums.expense,'arrow-up-right','coral')}${metric('Баланс на конец периода',balance,'wallet','purple')}</div>
-    <p class="fm-report-note">${memberId ? 'В личном балансе и оборотах учтены переводы участника.' : 'Переводы между участниками исключены из семейных доходов и расходов.'}</p>
-    ${memberId ? '' : peopleReport(state.members,rows,sums,state.uid)}
-    <div class="fm-category-grid">${categoryCard('expense',rows,sums.expense)}${categoryCard('income',rows,sums.income)}</div>
-    <section class="fm-card fm-history"><h3>Операции</h3>
-      ${txns || '<p class="fm-empty">За этот период операций нет.</p>'}
-      ${rows.length > limit ? btn('more','Показать ещё') : ''}</section>`;
+  return rows.sort((a,b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '') || b.id.localeCompare(a.id));
 }
 
 function groupShell() {
-  return `<section class="fm-card fm-group"><div class="fm-group-title"><span class="fm-glyph">${icon('house',22)}</span><div><h2 data-group></h2><p data-member-count></p></div></div>
-    <details class="fm-manage"><summary>Участники и приглашения</summary>
-      <div class="fm-members"></div><div class="fm-actions">${btn('invite','Создать приглашение','primary')}${btn('leave','Выйти из семьи')}</div>
+  return `<section class="fm-card fm-group"><div class="fm-group-title"><span class="fm-glyph">${icon('house',22)}</span><div><h2 data-group></h2><p data-description hidden></p><p data-member-count></p></div></div>
+    <details class="fm-manage"><summary>Настройки семьи</summary>
+      <div class="fm-profile-settings" hidden>
+        ${btn('edit-profile','Изменить название и описание')}
+        <form data-form="profile" hidden>
+          <label>Название семьи<input name="name" required maxlength="60" autocomplete="off"></label>
+          <label>Описание <small>необязательно</small><textarea name="description" rows="2" maxlength="240"></textarea></label>
+          <div class="fm-conflict" data-profile-conflict hidden><p>Профиль семьи изменился на другом устройстве. Сверьте свои изменения с текущими данными.</p><b data-current-name></b><p data-current-description></p></div>
+          <div class="fm-actions"><button type="submit" class="fm-btn fm-primary">Сохранить</button>${btn('cancel-profile','Отмена')}</div>
+        </form></div>
+      <h3>Участники и приглашения</h3><div class="fm-members"></div><div class="fm-actions">${btn('invite','Создать приглашение','primary')}${btn('leave','Выйти из семьи')}</div>
       <div class="fm-invite" hidden><label for="fm-invite-code">Код приглашения</label><textarea id="fm-invite-code" readonly rows="2"></textarea>
         <label for="fm-invite-link">Ссылка приглашения</label><textarea id="fm-invite-link" readonly rows="2"></textarea>
         <p data-expires></p><div class="fm-actions">${btn('copy-link','Скопировать ссылку')}${btn('copy-code','Скопировать код')}</div></div>
       <div data-confirm></div></details></section>
-    <section class="fm-card fm-controls" aria-label="Настройки семейного отчёта">
+    <div class="fm-navigation">
+      <div class="fm-tabs fm-finance-tabs" role="group" aria-label="Раздел семейных финансов">
+        ${btn('tab-overview','Обзор')}${btn('tab-reports','Отчёты')}
+      </div>
       <label class="fm-view">Чьи финансы<select name="member" aria-label="Чьи финансы"></select></label>
-      <div class="fm-periods" role="group" aria-label="Длительность периода">${Object.entries(periodLabels).map(([k,v])=>btn('period-'+k,v)).join('')}</div>
+    </div>
+    <div class="fm-overview-bar">
       <div class="fm-date-nav"><button type="button" data-fm="prev" aria-label="Предыдущий период">${icon('chevron-left',18)}</button>
-        <label><span data-period-name></span><input type="date" name="date" aria-label="Выбрать дату отчёта"></label>
+        <label><span data-period-name></span><input type="date" name="date" aria-label="Выбрать дату обзора"></label>
         <button type="button" data-fm="next" aria-label="Следующий период">${icon('chevron-right',18)}</button></div>
-    </section><div class="fm-report"></div>`;
+    </div>
+    <div class="fm-finances"></div><p class="fm-report-note"></p><div class="fm-contributions"></div>`;
 }
 
 function noGroupShell(mode) {
@@ -160,8 +141,12 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
   const content = root.querySelector('.fm-content');
   let initialInvite = String(inviteCode || '').trim();
   let enrolMode = initialInvite ? 'join' : 'create';
-  let memberId = '', period = 'month', anchor = new Date(), limit = 12;
-  let key = '', lastMembers = '', lastReport = '', invite = null, confirm = null, busy = false;
+  let memberId = '', tab = 'overview', period = 'month', anchor = new Date();
+  let reportOptions = {comparison:'previous', categoryType:'expense'};
+  let financialKey = '', dataVersion = 0, rows = [], stateSnapshot = null;
+  let currentTab = '', reportUpdate = null, renderedView = '', contributionKey = '';
+  let profileDraft = null;
+  let key = '', lastMembers = '', invite = null, confirm = null, busy = false;
 
   function tell(message, failed = false) {
     const el = root.querySelector('.fm-notice');
@@ -173,9 +158,15 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     const signature = JSON.stringify([state.uid,owner,state.members]);
     if (signature !== lastMembers) {
       lastMembers = signature;
-      content.querySelector('.fm-members').innerHTML = state.members.map(m => `<div class="fm-member">
+      const membersHost = content.querySelector('.fm-members');
+      const focusedMember = membersHost.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+      membersHost.innerHTML = state.members.map(m => `<div class="fm-member">
         <span>${escaped(m.name || 'Участник')}${m.id === state.uid ? ' <small>· Я</small>' : ''}</span>
         ${owner && m.id !== state.uid ? `<button type="button" data-fm="remove" data-id="${escaped(m.id)}" aria-label="Исключить участника ${escaped(m.name)}">Исключить</button>` : ''}</div>`).join('');
+      if (focusedMember) {
+        const next = [...membersHost.querySelectorAll('button[data-id]')].find(button => button.dataset.id === focusedMember);
+        (next || content.querySelector('.fm-manage summary')).focus({preventScroll:true});
+      }
       const select = content.querySelector('[name=member]');
       select.replaceChildren(new Option('Вся семья',''));
       for (const m of state.members) select.add(new Option(m.id === state.uid ? 'Я' : (m.name || 'Участник'),m.id));
@@ -202,22 +193,106 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     }
   }
 
+  function profileTools(state) {
+    const group = state.group;
+    const canEdit = Boolean(group.creatorId && group.creatorId === state.uid);
+    const tools = content.querySelector('.fm-profile-settings');
+    tools.hidden = !canEdit;
+    if (!canEdit) profileDraft = null;
+    const form = tools.querySelector('form');
+    form.hidden = !profileDraft;
+    tools.querySelector('[data-fm=edit-profile]').hidden = !!profileDraft;
+    if (!profileDraft) return;
+    const conflict = form.querySelector('[data-profile-conflict]');
+    conflict.hidden = !profileDraft.conflict;
+    if (profileDraft.conflict) {
+      conflict.querySelector('[data-current-name]').textContent = group.name;
+      conflict.querySelector('[data-current-description]').textContent = group.description || 'Без описания';
+    }
+    form.querySelector('button[type=submit]').textContent = profileDraft.conflict ? 'Сохранить мои изменения' : 'Сохранить';
+  }
+
+  function drawContributions() {
+    const host = content.querySelector('.fm-contributions');
+    if (!host || !stateSnapshot) return;
+    const signature = [dataVersion,memberId,period,dateKey(anchor)].join('|');
+    if (contributionKey === signature) return;
+    contributionKey = signature;
+    if (memberId) { host.replaceChildren(); return; }
+    const {start,end} = rangeFor(period,anchor);
+    const first = dateKey(start), last = dateKey(end);
+    const selected = rows.filter(row => !row.transfer && row.date >= first && row.date <= last);
+    const sums = {income:0, expense:0};
+    for (const row of selected) sums[row.type] += minor(row.amount);
+    host.innerHTML = peopleReport(stateSnapshot.members,selected,sums,stateSnapshot.uid);
+  }
+
+  function showTab(next) {
+    if (tab === next) return;
+    tab = next;
+    refresh();
+  }
+
   function drawGroup(state) {
+    stateSnapshot = state;
     if (memberId && !state.members.some(m=>m.id === memberId)) memberId = '';
     content.querySelector('[data-group]').textContent = state.group.name || 'Семья';
+    const description = content.querySelector('[data-description]');
+    description.textContent = state.group.description || '';
+    description.hidden = !description.textContent;
     content.querySelector('[data-member-count]').textContent = 'Участников — ' + state.members.length;
     memberTools(state);
-    content.querySelector('[name=member]').value = memberId;
-    for (const button of content.querySelectorAll('.fm-periods button')) button.setAttribute('aria-pressed',String(button.dataset.fm === 'period-'+period));
+    profileTools(state);
+    const memberFilter = content.querySelector('[name=member]');
+    if (memberFilter.value !== memberId) memberFilter.value = memberId;
+    for (const button of content.querySelectorAll('.fm-finance-tabs button')) {
+      button.setAttribute('aria-pressed',String(button.dataset.fm === 'tab-'+tab));
+    }
+    content.querySelector('.fm-overview-bar').hidden = tab !== 'overview';
     content.querySelector('[data-period-name]').textContent = periodTitle(period,anchor);
     const input=content.querySelector('[name=date]');
     if (document.activeElement !== input) input.value = dateKey(anchor);
-    const report = content.querySelector('.fm-report');
-    const markup = reportMarkup(state,period,anchor,memberId,limit);
-    if (markup !== lastReport) {
-      report.innerHTML = markup;
-      lastReport = markup;
+
+    const dataKey = JSON.stringify([state.uid,state.members,state.transactions,state.transfers,state.archivedTransfers]);
+    if (dataKey !== financialKey) {
+      financialKey = dataKey;
+      dataVersion++;
+      rows = financialRows(state);
     }
+    const host = content.querySelector('.fm-finances');
+    const entering = currentTab !== tab;
+    if (entering) {
+      currentTab = tab;
+      host.replaceChildren();
+      reportUpdate = null;
+      renderedView = '';
+    }
+    const viewKey = JSON.stringify(tab === 'reports' ? [dataVersion,memberId] : [dataVersion,memberId,period,dateKey(anchor)]);
+    if (viewKey !== renderedView) {
+      renderedView = viewKey;
+      const transactions = rows.filter(row => memberId ? row.ownerId === memberId : !row.transfer);
+      if (tab === 'overview') {
+        renderOverview(host, {transactions,balanceTransactions:memberId ? transactions : rows,period,anchor,family:true,
+          onPeriodChange(next) { period = next; refresh(); },
+          onReports() { showTab('reports'); content.querySelector('[data-fm=tab-reports]').focus({preventScroll:true}); },
+        });
+      } else if (reportUpdate) reportUpdate(transactions);
+      else {
+        reportUpdate = renderReports(host,transactions,{
+          ...reportOptions,period,anchor,showUsage:false,categoryFor:row=>row.familyCategory,
+          onChange(next) {
+            period = next.period;
+            anchor = next.anchor;
+            reportOptions = {comparison:next.comparison, previousAnchor:next.previousAnchor, categoryType:next.categoryType};
+            drawContributions();
+          },
+        });
+      }
+    }
+    content.querySelector('.fm-report-note').textContent = memberId
+      ? 'Переводы участника учтены в его доходах и расходах.'
+      : 'Переводы между участниками исключены из семейных доходов и расходов.';
+    drawContributions();
   }
 
   function refresh() {
@@ -225,8 +300,12 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     const state = getFamilyState();
     const next = !state.uid ? 'guest' : state.group ? 'group-'+state.group.id : 'enrol-'+enrolMode;
     if (next !== key) {
-      if (key.startsWith('group-')) { invite=null; confirm=null; memberId=''; limit=12; }
-      key=next; lastMembers=''; lastReport='';
+      if (key.startsWith('group-')) {
+        invite=null; confirm=null; memberId=''; tab='overview'; profileDraft=null;
+        period='month'; anchor=new Date(); reportOptions={comparison:'previous',categoryType:'expense'};
+        stateSnapshot=null; rows=[]; financialKey=''; currentTab=''; contributionKey=''; reportUpdate=null;
+      }
+      key=next; lastMembers='';
       if (next === 'guest') {
         content.innerHTML = `<section class="fm-card fm-enrol"><span class="fm-glyph">${icon('house',23)}</span><h2>Семейные финансы</h2>
           <p>${initialInvite ? 'Вы получили приглашение. Войдите в аккаунт, чтобы выбрать, присоединиться ли к семье.' : 'Войдите в аккаунт, чтобы создать семью или принять приглашение.'}</p>
@@ -288,9 +367,32 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
   }
 
   root.addEventListener('submit', event => {
-    event.preventDefault();
-    if (busy || !event.target.matches('form[data-form]')) return;
     const form=event.target;
+    if (!form.matches('form[data-form]')) return;
+    event.preventDefault();
+    if (busy) return;
+    if (form.dataset.form === 'profile') {
+      const current = getFamilyState();
+      if (!profileDraft || !current.uid || current.group?.creatorId !== current.uid) return;
+      const name = form.elements.name.value.trim(), description = form.elements.description.value.trim();
+      if (!name) { tell('Введите название семьи.',true); form.elements.name.focus(); return; }
+      const familyId = current.group.id, expectedRevision = profileDraft.revision;
+      run(async()=>{
+        try { await updateFamilyProfile({familyId,name,description,expectedRevision}); }
+        catch (error) {
+          const latest = getFamilyState().group;
+          if (error?.code === 'FAMILY_PROFILE_CONFLICT' && latest?.id === familyId && profileDraft) {
+            profileDraft.revision = latest.profileRevision;
+            profileDraft.conflict = true;
+            form.querySelector('[data-profile-conflict]').hidden=false;
+          }
+          throw error;
+        }
+        profileDraft=null;
+        if (root.isConnected) { refresh(); content.querySelector('[data-fm=edit-profile]')?.focus({preventScroll:true}); }
+      },'Профиль семьи сохранён.');
+      return;
+    }
     if (!form.elements.consent.checked) { form.elements.consent.reportValidity(); return; }
     const joining=form.dataset.form === 'join';
     const value=(joining ? form.elements.invite.value : form.elements.name.value).trim();
@@ -312,6 +414,21 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     if (action === 'create-mode' || action === 'join-mode') {
       enrolMode=action === 'join-mode' ? 'join':'create'; refresh(); return;
     }
+    if (action === 'edit-profile') {
+      const state = getFamilyState();
+      if (!state.uid || state.group?.creatorId !== state.uid) return;
+      profileDraft = {revision:state.group.profileRevision, conflict:false};
+      profileTools(state);
+      const form = content.querySelector('form[data-form=profile]');
+      form.elements.name.value = state.group.name || '';
+      form.elements.description.value = state.group.description || '';
+      form.elements.name.focus();
+      return;
+    }
+    if (action === 'cancel-profile') {
+      profileDraft=null; refresh(); content.querySelector('[data-fm=edit-profile]')?.focus(); return;
+    }
+    if (action === 'tab-overview' || action === 'tab-reports') { showTab(action.slice(4)); return; }
     if (action === 'invite') {
       run(async()=>{ invite=await createFamilyInvite(); },'Приглашение готово. Отправьте его участнику, которому доверяете.'); return;
     }
@@ -329,18 +446,17 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
       run(async()=>{if(target==='leave')await leaveFamily();else await removeFamilyMember(target);confirm=null;},
         target==='leave'?'Вы вышли из семьи.':'Участник исключён.'); return;
     }
-    if (action.startsWith('period-')) period=action.slice(7);
-    else if (action === 'prev' || action === 'next') anchor=shiftPeriod(period,anchor,action==='next'?1:-1);
-    else if (action === 'more') {limit+=20;refresh();return;}
-    else return;
-    limit=12;refresh();
+    if (action === 'prev' || action === 'next') {
+      anchor=shiftPeriod(period,anchor,action==='next'?1:-1);
+      refresh();
+    }
   });
   root.addEventListener('change', event => {
     const input=event.target;
-    if (input.name === 'member') memberId=input.value;
-    else if (input.name === 'date' && input.value && input.validity.valid) anchor=new Date(input.value+'T12:00:00');
+    if (input.matches('.fm-view [name=member]')) memberId=input.value;
+    else if (input.matches('.fm-date-nav [name=date]') && input.value && input.validity.valid) anchor=new Date(input.value+'T12:00:00');
     else return;
-    limit=12;refresh();
+    refresh();
   });
   const observer = new MutationObserver(()=>{ if(root.parentElement!==container)dispose(); });
   function dispose() {
