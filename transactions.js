@@ -1,4 +1,4 @@
-import { categories, createCategory, dateKey, getCategoryById, money } from './finance.js';
+import { categories, createCategory, dateKey, getCategoryById, isFamilyTransfer, money } from './finance.js';
 import { icon } from './icons.js';
 import { recordUsage } from './usage.js';
 
@@ -57,6 +57,7 @@ function sorted(items) {
 
 function rowFor(item, onEdit, grouped = false) {
   const category = categoryFor(item);
+  const transfer = isFamilyTransfer(item);
   const node = button('tx-row');
   const badge = el('span', 'tx-row-icon');
   badge.style.setProperty('--tx-color', category.color);
@@ -64,16 +65,17 @@ function rowFor(item, onEdit, grouped = false) {
 
   const main = el('span', 'tx-row-main');
   const title = el('span', 'tx-row-title', item.note || category.name);
-  const mobileMeta = el('span', 'tx-row-sub', category.name + ' · ' + (grouped ? item.time : relativeDay(item.date)));
+  const when = grouped ? (transfer ? '' : item.time) : relativeDay(item.date);
+  const mobileMeta = el('span', 'tx-row-sub', [category.name, when].filter(Boolean).join(' · '));
   main.append(title, mobileMeta);
 
   const tag = el('span', 'tx-chip', category.name);
   tag.style.setProperty('--tx-color', category.color);
-  const date = el('span', 'tx-row-date', grouped ? item.time : relativeDay(item.date));
+  const date = el('span', 'tx-row-date', when);
   const sign = item.type === 'income' ? '+' : '−';
   const amount = el('span', 'tx-row-amount tx-' + item.type, sign + money(item.amount));
   node.append(badge, main, tag, date, amount, glyph('chevron-right', 16));
-  node.addEventListener('click', () => onEdit(item));
+  node.addEventListener('click', () => transfer ? openTransferDetails(item) : onEdit(item));
   return node;
 }
 
@@ -87,8 +89,10 @@ export function renderRows(list, onEdit) {
 
 function updateHistoryCategoryOptions(select) {
   const previous = select.value;
-  const available = categories.filter(c => select.dataset.type === 'all' || c.type === select.dataset.type);
-  select.replaceChildren(option('', 'Все категории'), ...available.map(c => option(c.id, c.name)));
+  const available = categories.filter(c => (select.dataset.type === 'all' || c.type === select.dataset.type)
+    && (!c.virtual || select.transferCategories?.has(c.id)));
+  const label = c => c.virtual && select.dataset.type === 'all' ? c.name + (c.type === 'income' ? ' · получено' : ' · отправлено') : c.name;
+  select.replaceChildren(option('', 'Все категории'), ...available.map(c => option(c.id, label(c))));
   if (available.some(c => c.id === previous)) select.value = previous;
 }
 
@@ -129,6 +133,7 @@ export function renderHistory(container, transactions, onEdit, initialCategory =
 
   const categoryWrap = el('label', 'tx-history-select');
   const category = el('select');
+  category.transferCategories = new Set(items.filter(isFamilyTransfer).map(item => item.category));
   category.setAttribute('aria-label', 'Фильтр по категории');
   categoryWrap.append(glyph('list-filter', 16), category, glyph('chevron-down', 15));
   function updateCategories() {
@@ -208,10 +213,62 @@ function getAmount(raw) {
   return Number.isFinite(amount) && amount > 0 && amount <= 999999999999 ? amount : 0;
 }
 
-export function openTransaction({ transaction = null, onSave, onDelete }) {
-  if (openDialog?.open) return;
-  const dialog = el('dialog', 'tx-dialog');
+function presentDialog(dialog, focus) {
+  const opener = document.activeElement;
+  const priorOverflow = document.body.style.overflow;
   openDialog = dialog;
+  document.body.append(dialog);
+  document.body.style.overflow = 'hidden';
+  dialog.addEventListener('close', () => {
+    document.body.style.overflow = priorOverflow;
+    dialog.remove();
+    openDialog = null;
+    if (opener?.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
+  }, { once: true });
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog || dialog.getAttribute('aria-busy') === 'true') return;
+    const r = dialog.getBoundingClientRect();
+    if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
+  });
+  dialog.showModal();
+  focus.focus({ preventScroll: true });
+}
+
+function openTransferDetails(item) {
+  if (openDialog) return;
+  const dialog = el('dialog', 'tx-dialog');
+  const content = el('section', 'tx-transfer-details');
+  const header = el('header', 'tx-editor-header');
+  const heading = el('h2', '', 'Семейный перевод');
+  heading.id = 'tx-transfer-title';
+  dialog.setAttribute('aria-labelledby', heading.id);
+  const close = button('tx-close');
+  close.setAttribute('aria-label', 'Закрыть');
+  close.append(glyph('x', 20));
+  close.onclick = () => dialog.close();
+  header.append(heading, close);
+  const incoming = item.type === 'income';
+  const value = el('p', 'tx-transfer-value tx-' + item.type, (incoming ? '+' : '−') + money(item.amount));
+  const details = el('dl', 'tx-transfer-info');
+  const peer = incoming ? item.fromName : item.toName;
+  const rows = [
+    ['Категория', categoryFor(item).name],
+    peer ? [incoming ? 'Отправитель' : 'Получатель', peer] : ['Описание', item.note || 'Семейный перевод'],
+    ['Дата', formatFormDate.format(parseDay(item.date)).replace(/\s*г\.$/, '')],
+  ];
+  for (const [label, text] of rows) details.append(el('dt', '', label), el('dd', '', text));
+  content.append(header, value, details);
+  dialog.append(content);
+  presentDialog(dialog, close);
+}
+
+export function openTransaction({ transaction = null, onSave, onDelete, getFamilyContext, onTransfer }) {
+  if (openDialog) return;
+  if (isFamilyTransfer(transaction)) return openTransferDetails(transaction);
+  const family = getFamilyContext?.() || null;
+  const familyId = family?.id || null;
+  const transferEnabled = Boolean(!transaction && familyId && typeof onTransfer === 'function');
+  const dialog = el('dialog', 'tx-dialog');
   dialog.setAttribute('aria-labelledby', 'tx-dialog-title');
   const form = el('form', 'tx-form');
   const header = el('header', 'tx-editor-header');
@@ -225,6 +282,7 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
 
   let type = transaction?.type || 'expense';
   const typeWrap = el('div', 'tx-mode');
+  if (transferEnabled) typeWrap.classList.add('tx-has-transfer');
   typeWrap.setAttribute('role', 'group');
   typeWrap.setAttribute('aria-label', 'Тип операции');
   const modeButtons = [];
@@ -257,16 +315,24 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
     if (next !== type) closeCategoryEditor();
     type = next;
     for (const btn of modeButtons) btn.setAttribute('aria-pressed', String(btn.dataset.mode === type));
-    const visible = categories.filter(c => c.type === type);
+    const visible = categories.filter(c => c.type === type && !c.virtual);
     category.replaceChildren(...visible.map(c => option(c.id, c.name)));
     if (visible.some(c => c.id === lastCategory[type])) category.value = lastCategory[type];
     note.placeholder = type === 'income' ? 'Например, оплата проекта' : 'Например, обед с друзьями';
+    const transferring = type === 'transfer';
+    categoryField.hidden = transferring;
+    recipientField.hidden = !transferring;
+    recipient.disabled = !transferring;
+    noteField.hidden = transferring;
+    privacyLabel.hidden = !familyId || transferring;
+    submitLabel.textContent = transferring ? 'Отправить перевод' : transaction ? 'Сохранить изменения' : 'Добавить операцию';
+    error.textContent = '';
     showCategoryIcon();
   }
-  for (const [value, text] of Object.entries(types)) {
+  for (const [value, text] of Object.entries(transferEnabled ? { ...types, transfer: 'Перевод' } : types)) {
     const btn = button('tx-mode-btn');
     btn.dataset.mode = value;
-    btn.append(glyph(value === 'income' ? 'arrow-down-left' : 'arrow-up-right', 17), document.createTextNode(text));
+    btn.append(glyph(value === 'transfer' ? 'arrow-left-right' : value === 'income' ? 'arrow-down-left' : 'arrow-up-right', 17), document.createTextNode(text));
     btn.addEventListener('click', () => setType(value));
     modeButtons.push(btn);
     typeWrap.append(btn);
@@ -276,7 +342,6 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
     lastCategory[type] = category.value;
     showCategoryIcon();
   });
-  setType(type);
   function refreshCategorySelect() {
     lastCategory[type] = category.value;
     setType(type);
@@ -301,6 +366,23 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
 
   note.maxLength = 240;
   note.value = transaction?.note || '';
+  const noteField = field('Описание', note);
+  const privacyLabel = el('label', 'tx-family-privacy');
+  const privateNote = el('input');
+  privateNote.type = 'checkbox';
+  privateNote.checked = Boolean(transaction && transaction.shareFamilyNote !== true);
+  privacyLabel.append(privateNote, el('span', '', 'Скрыть описание от семьи'));
+  const recipient = el('select', 'tx-control');
+  recipient.required = true;
+  const recipientField = field('Получатель', recipient);
+  function populateRecipients(members) {
+    const previous = recipient.value;
+    recipient.replaceChildren(option('', members.length ? 'Выберите участника' : 'Нет других участников'));
+    for (const person of members) recipient.append(option(person.id, person.name || 'Участник семьи'));
+    if (members.some(person => person.id === previous)) recipient.value = previous;
+    else if (members.length === 1) recipient.value = members[0].id;
+  }
+  populateRecipients(family?.members || []);
   const date = el('input', 'tx-control');
   date.type = 'date';
   date.required = true;
@@ -324,7 +406,7 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
   const categoryHeading = el('div', 'tx-category-heading');
   categoryHeading.append(categoryField.querySelector('label'), create);
   categoryField.prepend(categoryHeading);
-  grid.append(categoryField, field('Дата', dateWrap));
+  grid.append(categoryField, recipientField, field('Дата', dateWrap));
   create.addEventListener('click', () => {
     if (categoryEditor) { closeCategoryEditor(create); return; }
     const editor = el('section', 'tx-category-editor');
@@ -378,6 +460,7 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
     name.focus();
   });
   dialog.addEventListener('cancel', event => {
+    if (dialog.getAttribute('aria-busy') === 'true') { event.preventDefault(); return; }
     if (categoryEditor) {
       event.preventDefault();
       closeCategoryEditor(create);
@@ -386,11 +469,15 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
   const error = el('p', 'tx-error');
   error.setAttribute('role', 'alert');
   const actions = el('div', 'tx-actions');
-  const submit = button('tx-submit', transaction ? 'Сохранить изменения' : 'Добавить операцию');
+  const submit = button('tx-submit');
+  const submitLabel = el('span');
   submit.type = 'submit';
-  submit.prepend(glyph(transaction ? 'check' : 'plus', 18));
+  submit.append(glyph(transaction ? 'check' : 'plus', 18), submitLabel);
   actions.append(submit);
-  form.append(header, typeWrap, amountField, grid, field('Описание', note), error, actions);
+  form.append(header, typeWrap, amountField, grid, noteField);
+  if (familyId) form.append(privacyLabel);
+  form.append(error, actions);
+  setType(type);
   const grip = button('tx-grip');
   grip.setAttribute('aria-label', 'Свернуть форму');
   grip.tabIndex = -1;
@@ -403,7 +490,7 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
     if (gripStart !== null) dialog.style.setProperty('--tx-drag', Math.max(0, event.clientY - gripStart) + 'px');
   });
   grip.addEventListener('pointerup', event => {
-    if (gripStart !== null && event.clientY - gripStart > 48) dialog.close();
+    if (!grip.disabled && gripStart !== null && event.clientY - gripStart > 48) dialog.close();
     dialog.style.removeProperty('--tx-drag');
     gripStart = null;
   });
@@ -413,22 +500,16 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
   });
   grip.addEventListener('click', () => dialog.close());
   dialog.append(grip, form);
-  document.body.append(dialog);
-  const opener = document.activeElement;
-  const priorOverflow = document.body.style.overflow;
-  document.body.style.overflow = 'hidden';
   dialog.addEventListener('close', () => {
     window.removeEventListener('kopeyka:categories-changed', refreshCategorySelect);
-    document.body.style.overflow = priorOverflow;
-    dialog.remove();
-    openDialog = null;
-    if (opener?.isConnected && typeof opener.focus === 'function') opener.focus({ preventScroll: true });
   }, { once: true });
-  dialog.addEventListener('click', event => {
-    if (event.target !== dialog) return;
-    const r = dialog.getBoundingClientRect();
-    if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) dialog.close();
-  });
+  let transferId, transferTime;
+  function setTransferBusy(busy) {
+    form.inert = busy;
+    grip.disabled = busy;
+    dialog.setAttribute('aria-busy', String(busy));
+    submitLabel.textContent = busy ? 'Отправляем…' : 'Отправить перевод';
+  }
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (categoryEditor) {
@@ -444,9 +525,39 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
       return;
     }
     const now = new Date();
+    const currentFamily = getFamilyContext?.() || null;
+    if ((currentFamily?.id || null) !== familyId) {
+      error.textContent = 'Семейный кошелёк изменился. Откройте форму заново.';
+      return;
+    }
+    if (type === 'transfer') {
+      if (!currentFamily?.members?.some(person => person.id === recipient.value)) {
+        populateRecipients(currentFamily?.members || []);
+        error.textContent = 'Проверьте получателя: список участников изменился.';
+        recipient.focus();
+        return;
+      }
+      transferId ||= crypto.randomUUID();
+      transferTime ||= [now.getHours(), now.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
+      setTransferBusy(true);
+      submit.disabled = true;
+      try {
+        await onTransfer({ id: transferId, familyId, memberId: recipient.value, amount: value, date: date.value, time: transferTime });
+        dialog.close();
+      } catch (failure) {
+        error.textContent = failure?.message || 'Не удалось отправить перевод. Проверьте соединение и повторите попытку.';
+      } finally {
+        setTransferBusy(false);
+        submit.disabled = false;
+      }
+      return;
+    }
     const id = transaction?.id || globalThis.crypto?.randomUUID?.() || String(Date.now()) + '-' + Math.random().toString(36).slice(2);
     const time = transaction?.time || [now.getHours(), now.getMinutes()].map(n => String(n).padStart(2, '0')).join(':');
     const item = { id, type, amount: value, category: category.value, date: date.value, time, note: note.value.trim() };
+    if (familyId) {
+      if (!privateNote.checked || !transaction || typeof transaction.shareFamilyNote === 'boolean') item.shareFamilyNote = !privateNote.checked;
+    } else if (typeof transaction?.shareFamilyNote === 'boolean') item.shareFamilyNote = transaction.shareFamilyNote;
     submit.disabled = true;
     try {
       await onSave(item);
@@ -498,8 +609,7 @@ export function openTransaction({ transaction = null, onSave, onDelete }) {
       cancel.focus();
     });
   }
-  dialog.showModal();
+  presentDialog(dialog, amount);
   if (!transaction) recordUsage('form_open');
-  amount.focus({ preventScroll: true });
   if (transaction) amount.select();
 }

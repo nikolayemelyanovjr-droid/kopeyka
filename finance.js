@@ -13,6 +13,14 @@ const builtInCategories = [
   { id: "freelance", name: "Подработка", type: "income", icon: "laptop", color: "#a9b5e5" },
   { id: "other-income", name: "Другое", type: "income", icon: "coins", color: "#b9b9c7" }
 ];
+const transferCategories = ["expense", "income"].map(type => ({
+  id: "family-transfer-" + type, name: "Перевод семье", type,
+  icon: "arrow-left-right", color: "#ae9bd8", virtual: true
+}));
+
+export function isFamilyTransfer(entry) {
+  return entry?.transfer === true || transferCategories.some(category => category.id === entry?.category);
+}
 
 export const transactionStorageKey = "kopeyka.transactions.v1";
 const storageKey = transactionStorageKey;
@@ -27,7 +35,7 @@ function financeChanged() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("kopeyka:finance-changed"));
 }
 export const categoriesStorageKey = "kopeyka.category.v1.";
-export const categories = [...builtInCategories];
+export const categories = [...builtInCategories, ...transferCategories];
 const categoryById = new Map(categories.map(category => [category.id, category]));
 
 function cleanCategoryName(name) {
@@ -102,7 +110,7 @@ export function refreshCategories() {
     return categories;
   }
   custom.sort((a, b) => a.name.localeCompare(b.name, "ru") || a.id.localeCompare(b.id));
-  categories.splice(0, categories.length, ...builtInCategories, ...custom);
+  categories.splice(0, categories.length, ...builtInCategories, ...custom, ...transferCategories);
   categoryById.clear();
   for (const category of categories) categoryById.set(category.id, category);
   return categories;
@@ -271,7 +279,7 @@ export function seedTransactions(today = new Date()) {
 }
 
 function normalize(entry) {
-  if (!entry || !["income", "expense"].includes(entry.type)) return null;
+  if (!entry || isFamilyTransfer(entry) || !["income", "expense"].includes(entry.type)) return null;
   if (typeof entry.id !== "string" || !entry.id || typeof entry.date !== "string") return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || dateKey(entry.date) !== entry.date) return null;
   const amount = Number(entry.amount);
@@ -280,7 +288,8 @@ function normalize(entry) {
     id: entry.id, type: entry.type, amount: Math.round(amount * 100) / 100,
     category: getCategoryById(entry.category)?.type === entry.type ? entry.category : `other-${entry.type}`,
     date: entry.date, time: typeof entry.time === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(entry.time) ? entry.time : "00:00",
-    note: typeof entry.note === "string" ? entry.note : ""
+    note: typeof entry.note === "string" ? entry.note : "",
+    ...(typeof entry.shareFamilyNote === "boolean" ? { shareFamilyNote: entry.shareFamilyNote } : {})
   };
 }
 

@@ -121,13 +121,33 @@
 }
 .tx-close:hover { color: var(--tx-ink); background: #ecebf2; }
 .tx-mode { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border: 0; border-radius: 15px; background: #f4f3f7; }
+.tx-mode.tx-has-transfer { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .tx-dialog .tx-mode-btn {
   min-height: 40px; display: inline-flex; justify-content: center; align-items: center; gap: 7px;
   border: 0; border-radius: 11px; background: transparent; color: #6b6979; font-size: 14px; font-weight: 550;
 }
 .tx-mode-btn[aria-pressed="true"][data-mode="expense"] { background: #e9e1ff; color: #6240c2; }
 .tx-mode-btn[aria-pressed="true"][data-mode="income"] { background: #d8f2e8; color: #227257; }
+.tx-mode-btn[aria-pressed="true"][data-mode="transfer"] { background: #e2e8fb; color: #485eaa; }
 .tx-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.tx-family-privacy {
+  display: inline-flex; align-items: center; align-self: flex-start; gap: 9px;
+  min-height: 44px; margin-block: -9px; color: #555468; font-size: 14px; cursor: pointer;
+}
+.tx-family-privacy input { width: 18px; height: 18px; margin: 0; accent-color: var(--tx-purple); cursor: pointer; }
+.tx-form :is(.tx-field, .tx-family-privacy)[hidden] { display: none; }
+.tx-transfer-details { padding: 26px; }
+.tx-transfer-value {
+  margin: 22px 0; color: var(--tx-ink); font-size: clamp(29px, 6vw, 40px);
+  font-weight: 600; letter-spacing: -.042em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.tx-transfer-value.tx-income { color: #227257; }
+.tx-transfer-info {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 13px 15px;
+  margin: 0; padding-top: 16px; border-top: 1px solid var(--tx-line); font-size: 14px;
+}
+.tx-transfer-info dt { color: var(--tx-muted); }
+.tx-transfer-info dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .tx-label { font-size: 13px; line-height: 1.35; font-weight: 550; color: #505062; }
 .tx-amount-box {
   display: flex; align-items: baseline; justify-content: center; gap: 6px; padding: 17px 14px 19px;
@@ -254,4 +274,5 @@
 @media (max-width: 383px) {
   .tx-form, .tx-delete-confirm { padding-left: 16px; padding-right: 16px; }
   .tx-form-grid { gap: 12px; grid-template-columns: 1fr; }
+  .tx-dialog .tx-has-transfer .tx-mode-btn { gap: 3px; padding-inline: 3px; font-size: 13px; }
 }

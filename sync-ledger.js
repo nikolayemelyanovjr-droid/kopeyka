@@ -1,6 +1,6 @@
 import { activeAccountId, walletStorage as localStorage } from "./account-scope.js";
 import {
-  builtInCategoryType, categoriesStorageKey, checkedSyncCategory, dateKey,
+  builtInCategoryType, categoriesStorageKey, checkedSyncCategory, dateKey, isFamilyTransfer,
   materializeSyncCategories, materializeSyncTransactions, observeFinanceWrites, transactionStorageKey
 } from "./finance.js";
 
@@ -20,14 +20,16 @@ function writerId() {
 }
 
 function row(raw, id) {
-  if (!object(raw) || raw.id !== id || typeof id !== "string" || !id || id.length > 512) fail();
+  if (!object(raw) || isFamilyTransfer(raw) || raw.id !== id || typeof id !== "string" || !id || id.length > 512) fail();
   const { type, amount, category, date, time, note } = raw;
   if (!["income", "expense"].includes(type) || typeof category !== "string") fail();
   if (typeof amount !== "number" || amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100)) ||
       amount !== Math.round(amount * 100) / 100) fail();
   if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) || dateKey(date) !== date) fail();
   if (typeof time !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) || typeof note !== "string" || note.length > 1024) fail();
-  return { id, type, amount, category, date, time, note };
+  const value = { id, type, amount, category, date, time, note };
+  if (typeof raw.shareFamilyNote === "boolean") value.shareFamilyNote = raw.shareFamilyNote;
+  return value;
 }
 
 function checkReferences(ledger) {
@@ -67,7 +69,15 @@ function order(a, b) {
 }
 
 function compareVersion(a, b) {
-  return order(a.n, b.n) || order(a.value === null, b.value === null) ||
+  const revision = order(a.n, b.n) || order(a.value === null, b.value === null);
+  if (revision) return revision;
+  // Keep the primary legacy copy stable when only its sharing preference changes.
+  if (a.n === 0 && a.value && b.value) {
+    const financialOrder = order(JSON.stringify(financialFields(a.value)), JSON.stringify(financialFields(b.value)));
+    if (financialOrder) return financialOrder;
+  }
+  // Concurrent changes to the same entry resolve to the private variant.
+  return order(a.value?.shareFamilyNote !== true, b.value?.shareFamilyNote !== true) ||
     order(a.writer, b.writer) || order(JSON.stringify(a.value), JSON.stringify(b.value));
 }
 
@@ -82,7 +92,12 @@ function fingerprint(payload) {
 
 function conflictId(id, version) {
   // Existing application IDs never use this namespace.
-  return "conflict-" + fingerprint(JSON.stringify([id, version.n, version.value]));
+  return "conflict-" + fingerprint(JSON.stringify([id, version.n, financialFields(version.value)]));
+}
+
+function financialFields(value) {
+  const { id, type, amount, category, date, time, note } = value;
+  return { id, type, amount, category, date, time, note };
 }
 
 function signature(rows) {
@@ -107,8 +122,7 @@ function combine(a, b) {
     const [winner, loser] = compareVersion(l, r) >= 0 ? [l, r] : [r, l];
     result.entries[id] = winner;
     // Initial snapshots have no edit clock. Preserve both distinct versions.
-    // For later edits, (counter, writer) decides ties; at the same counter deletion wins.
-    if (l.n === 0 && r.n === 0 && winner.value && loser.value && !same(winner.value, loser.value)) {
+    if (l.n === 0 && r.n === 0 && winner.value && loser.value && !same(financialFields(winner.value), financialFields(loser.value))) {
       const copyId = conflictId(id, loser);
       copies.push([copyId, { n: 0, writer: "legacy", value: { ...loser.value, id: copyId } }]);
     }
