@@ -64,6 +64,18 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null) {
+            web.post(() -> {
+                if (isAppPage(web)) {
+                    web.evaluateJavascript("window.dispatchEvent(new Event('kopeyka:android-resume'))", null);
+                }
+            });
+        }
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         web.saveState(outState);

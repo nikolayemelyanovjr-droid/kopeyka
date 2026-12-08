@@ -4,6 +4,7 @@ import { activeAccountId, isCurrentWalletScope, walletStorage, logicalStorageKey
 import { getAccountName } from './account-sync.js';
 import { captureLedger, validateLedger, mergeLedgers } from './sync-ledger.js';
 import { getCategoryById, isFamilyTransfer } from './finance.js';
+import { createFamilyRealtime } from './family-realtime.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -11,8 +12,12 @@ const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4})
 const revOK = value => Number.isSafeInteger(value) && value >= 0;
 const corrupt = () => new Error('Не удалось проверить защищённые данные семьи.');
 const switched = () => new Error('Аккаунт изменился. Откройте приложение заново.');
-const offline = () => new Error('Нет связи с семейным бюджетом. Проверьте подключение.');
+const offline = () => new Error('Устройство не в сети. Семейный бюджет обновится после подключения.');
+const unreachable = timedOut => new Error(timedOut
+  ? 'Сервис семейного бюджета не ответил вовремя. Приложение повторит проверку.'
+  : 'Не удалось получить ответ от сервиса семейного бюджета. Приложение повторит проверку.');
 const empty = () => ({ group: null, members: [], transactions: [], transfers: [], archivedTransfers: [] });
+const readMethods = new Set(['family_head', 'family_state', 'family_transfers', 'family_member_transfers']);
 const signal = 'kopeyka.family.cache-generation.v1';
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const moneyLimit = 99999999999900;
@@ -20,7 +25,8 @@ const validDay = date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(
 const events = () => window.dispatchEvent(new Event('kopeyka:family-changed'));
 let view = empty(), personal = [], phase = 'idle', errorText = '', head = null;
 let ownProjection = null, previewTimer;
-let ready = false, bound = null, force = true, dirty = true, timer, tail = Promise.resolve(), refresh = null;
+let ready = false, bound = null, force = true, dirty = true, timer, due = Infinity, tail = Promise.resolve(), refresh = null;
+let refreshAgain = false;
 
 function account() {
   if (!activeAccountId || !isCurrentWalletScope()) return null;
@@ -141,16 +147,17 @@ function parseCode(input) {
 async function rpc(ctx, name, args = {}) {
   const service = new URL(SUPABASE_URL);
   if (service.protocol !== 'https:' || service.username || service.password || service.origin + '/' !== service.href || !SUPABASE_KEY) throw new Error('Сервис аккаунтов ещё не настроен.');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    guard(ctx); if (!navigator.onLine) throw offline();
-    const session = await ensureAccountSession(attempt === 1); guard(ctx);
+  let renewed = false, refreshAuth = false, networkRetry = false;
+  for (;;) {
+    guard(ctx); if (navigator.onLine === false) throw offline();
+    const session = await ensureAccountSession(refreshAuth); refreshAuth = false; guard(ctx);
     if (session?.uid !== ctx.uid || !session.accessToken) throw switched();
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20000);
     try {
       const response = await fetch(service.origin + '/rest/v1/rpc/' + name, { method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store', signal: controller.signal,
         headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + session.accessToken, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(args) });
       guard(ctx);
-      if (response.status === 401 && !attempt) continue;
+      if (response.status === 401 && !renewed) { renewed = true; refreshAuth = true; continue; }
       if (!response.ok) {
         if (response.status === 401) throw new Error('Сессия истекла. Войдите в аккаунт ещё раз.');
         if (name === 'family_update_profile' && response.status === 403) throw forbidden();
@@ -160,7 +167,16 @@ async function rpc(ctx, name, args = {}) {
       }
       const result = await response.json(); guard(ctx); return result;
     } catch (e) {
-      guard(ctx); if (e instanceof TypeError || e.name === 'AbortError') throw offline(); throw e;
+      guard(ctx);
+      if (e instanceof TypeError || e.name === 'AbortError') {
+        if (readMethods.has(name) && !networkRetry && navigator.onLine !== false) {
+          networkRetry = true;
+          await new Promise(resolve => setTimeout(resolve, 350));
+          continue;
+        }
+        throw navigator.onLine === false ? offline() : unreachable(e.name === 'AbortError');
+      }
+      throw e;
     } finally { clearTimeout(timeout); }
   }
 }
@@ -459,7 +475,7 @@ async function synchronize(ctx, full) {
     setStatus('ok'); return getFamilyState();
   } catch (e) {
     guard(ctx); force = true;
-    setStatus(navigator.onLine && e.message !== offline().message ? 'error' : 'offline', e.message);
+    setStatus(navigator.onLine === false ? 'offline' : 'error', e.message);
     throw e;
   }
 }
@@ -471,13 +487,31 @@ export function syncFamilyNow() {
   return refresh ? queue(() => synchronize(ctx, true)) : requestRefresh(ctx);
 }
 function requestRefresh(ctx) {
-  if (!refresh) refresh = queue(() => synchronize(ctx, force)).finally(() => { refresh = null; });
+  if (refresh) { refreshAgain = true; return refresh; }
+  refresh = queue(() => synchronize(ctx, force)).finally(() => {
+    refresh = null;
+    if (refreshAgain) { refreshAgain = false; schedule(50); }
+  });
   return refresh;
 }
+function canRefresh() { return ready && !document.hidden && navigator.onLine !== false; }
 function schedule(delay = 200) {
-  if (!ready || !account() || document.hidden || !navigator.onLine) return;
-  clearTimeout(timer);
-  timer = setTimeout(() => { const ctx = account(); if (ctx) requestRefresh(ctx).catch(() => {}); }, delay);
+  if (!canRefresh() || !account()) return;
+  const when = Date.now() + delay;
+  if (due <= when) return;
+  clearTimeout(timer); due = when;
+  timer = setTimeout(() => {
+    due = Infinity; const ctx = account();
+    if (ctx && canRefresh()) requestRefresh(ctx).catch(() => {});
+  }, delay);
+}
+const realtime = createFamilyRealtime({
+  serviceUrl: SUPABASE_URL, apiKey: SUPABASE_KEY, session: account,
+  enabled: canRefresh, onChange: () => schedule(30)
+});
+export function wakeFamilySync() {
+  if (!ready) return;
+  session(); realtime.start(); schedule(20);
 }
 function action(fn) {
   session(); let ctx;
@@ -599,17 +633,18 @@ export function initFamilySync() {
     previewTimer = setTimeout(() => { try { previewLocal(); } catch { /* The next verified exchange reports validation errors. */ } }, 80);
   };
   for (const name of ['finance-changed','sync-applied','categories-changed']) window.addEventListener('kopeyka:' + name, change);
-  window.addEventListener('kopeyka:account-auth-changed', () => { session(); schedule(); });
+  window.addEventListener('kopeyka:account-auth-changed', wakeFamilySync);
   window.addEventListener('storage', e => {
-    if (e.key === accountSelectionKey || e.key === null) { session(); schedule(); return; }
+    if (e.key === accountSelectionKey || e.key === null) { wakeFamilySync(); return; }
     const key = logicalStorageKey(e.key);
     if (key === signal) { force = true; head = null; ownProjection = null; lastCached = ''; updateView(empty(), personal); schedule(80); }
     else if (key?.startsWith('kopeyka.sync.ledger.') || key === 'kopeyka.transactions.v1') change();
   });
-  window.addEventListener('offline', () => { if (account()) setStatus('offline', 'Нет подключения к сети.'); });
-  for (const event of ['online','focus','pageshow']) window.addEventListener(event, () => schedule(100));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(100); });
-  setInterval(() => schedule(40), 20000);
-  if (account() && !navigator.onLine) setStatus('offline', 'Нет подключения к сети.');
-  schedule(70);
+  window.addEventListener('offline', () => { realtime.stop(); if (account()) setStatus('offline', 'Нет подключения к сети.'); });
+  for (const event of ['online','focus','pageshow','kopeyka:android-resume']) window.addEventListener(event, wakeFamilySync);
+  window.addEventListener('pagehide', realtime.stop);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeFamilySync(); else realtime.stop(); });
+  setInterval(() => { realtime.start(); schedule(40); }, 20000);
+  if (account() && navigator.onLine === false) setStatus('offline', 'Нет подключения к сети.');
+  wakeFamilySync();
 }

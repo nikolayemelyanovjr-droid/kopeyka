@@ -16,7 +16,7 @@ site_files=(
     index.html app.js overview.js charts.js finance.js icons.js reports.js transactions.js usage.js usage-panel.js sw.js
     sync-ledger.js sync-cloud.js sync-panel.js sync.css
     account-scope.js account-config.js account-auth.js account-sync.js account-panel.js account-avatar.js account.css
-    family-sync.js family-panel.js family.css
+    family-sync.js family-realtime.js family-panel.js family.css
     styles.css reports.css transactions.css manifest.webmanifest
     kopeyka-coins.svg app-icon.svg
     app-icon-192.png app-icon-512.png app-icon-maskable.png lucide-LICENSE
