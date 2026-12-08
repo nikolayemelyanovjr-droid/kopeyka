@@ -1,0 +1,509 @@
+import { getAccountAuth, ensureAccountSession } from './account-auth.js';
+import { SUPABASE_URL, SUPABASE_KEY } from './account-config.js';
+import { activeAccountId, isCurrentWalletScope, walletStorage, logicalStorageKey, accountSelectionKey } from './account-scope.js';
+import { getAccountName } from './account-sync.js';
+import { captureLedger, validateLedger, mergeLedgers } from './sync-ledger.js';
+import { getCategoryById, isFamilyTransfer } from './finance.js';
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+const revOK = value => Number.isSafeInteger(value) && value >= 0;
+const corrupt = () => new Error('Не удалось проверить защищённые данные семьи.');
+const switched = () => new Error('Аккаунт изменился. Откройте приложение заново.');
+const offline = () => new Error('Нет связи с семейным бюджетом. Проверьте подключение.');
+const empty = () => ({ group: null, members: [], transactions: [], transfers: [], archivedTransfers: [] });
+const signal = 'kopeyka.family.cache-generation.v1';
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const moneyLimit = 99999999999900;
+const validDay = date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date.slice(0, 4) !== '0000' && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
+const events = () => window.dispatchEvent(new Event('kopeyka:family-changed'));
+let view = empty(), personal = [], phase = 'idle', errorText = '', head = null;
+let ownProjection = null, previewTimer;
+let ready = false, bound = null, force = true, dirty = true, timer, tail = Promise.resolve(), refresh = null;
+
+function account() {
+  if (!activeAccountId || !isCurrentWalletScope()) return null;
+  const a = getAccountAuth();
+  return a?.uid === activeAccountId && a.code ? a : null;
+}
+function guard(ctx) {
+  const a = account();
+  if (!a || a.uid !== ctx.uid || a.code !== ctx.code) throw switched();
+  return a;
+}
+function context() { const ctx = account(); if (!ctx) throw switched(); return ctx; }
+function setStatus(phaseNext, errorNext = '') {
+  if (phase === phaseNext && errorText === errorNext) return;
+  phase = phaseNext; errorText = errorNext; events();
+}
+function updateView(next, rows) {
+  if (same(view, next) && same(rows, personal)) return;
+  view = next; personal = rows; events();
+}
+function b64(bytes) {
+  let raw = '';
+  for (let i = 0; i < bytes.length; i += 24576) raw += String.fromCharCode(...bytes.subarray(i, i + 24576));
+  return btoa(raw).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+function bytes(raw, max) {
+  if (typeof raw !== 'string' || raw.length > max || !/^[A-Za-z0-9_-]+$/.test(raw)) throw corrupt();
+  const result = Uint8Array.from(atob(raw.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+  if (b64(result) !== raw) throw corrupt();
+  return result;
+}
+async function keyFor(raw) {
+  const decoded = bytes(raw, 43);
+  if (decoded.length !== 32) throw corrupt();
+  return crypto.subtle.importKey('raw', decoded, 'AES-GCM', false, ['encrypt', 'decrypt']);
+}
+function ownKey(ctx) { return keyFor(ctx.code.replace(/^KP1-/, '')); }
+function aad(label) { return encoder.encode('kopeyka:family:v1:' + label); }
+async function seal(key, label, value, limit) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = encoder.encode(JSON.stringify(value));
+  if (limit && (plaintext.length + 16) * 4 / 3 > limit) throw new Error('Семейный бюджет превышает допустимый размер.');
+  const result = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(label) }, key, plaintext);
+  return { v: 1, alg: 'A256GCM', iv: b64(iv), ciphertext: b64(new Uint8Array(result)) };
+}
+async function open(key, label, envelope, limit) {
+  try {
+    if (envelope?.v !== 1 || envelope.alg !== 'A256GCM') throw corrupt();
+    const iv = bytes(envelope.iv, 16); if (iv.length !== 12) throw corrupt();
+    const result = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad(label) }, key, bytes(envelope.ciphertext, limit));
+    return JSON.parse(decoder.decode(result));
+  } catch { throw corrupt(); }
+}
+const wrapLabel = (gid, uid) => `key:${gid}:${uid}`;
+const projectLabel = (gid, uid, rev) => `projection:${gid}:${uid}:${rev}`;
+const nonce = () => b64(crypto.getRandomValues(new Uint8Array(32)));
+function alias(value, fallback) {
+  const name = typeof value === 'string' ? [...value.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()].slice(0, 60).join('') : '';
+  return name && !name.includes('@') ? name : fallback;
+}
+const fallbackName = id => 'Участник ' + id.slice(0, 4);
+async function wrapping(ctx, gid, key, label) {
+  return seal(await ownKey(ctx), wrapLabel(gid, ctx.uid), { v: 1, key, label, alias: alias(getAccountName(), fallbackName(ctx.uid)) }, 16384);
+}
+async function inviteToken(key, family, seed) {
+  const mac = await crypto.subtle.importKey('raw', bytes(key, 43), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return b64(new Uint8Array(await crypto.subtle.sign('HMAC', mac, aad(`invitation:${family}:${seed}`))));
+}
+function parseCode(input) {
+  let code = String(input || '').trim();
+  if (code.includes('#')) {
+    const [, fragment] = code.split('#');
+    if (!fragment?.startsWith('family?')) throw new Error('Проверьте ссылку приглашения.');
+    code = new URLSearchParams(fragment.slice(7)).get('invite') || '';
+  }
+  const [v, gid, seed, key, ...extra] = code.split('.');
+  if (v !== 'KF1' || extra.length || !uuid(gid) || !/^[A-Za-z0-9_-]{43}$/.test(seed) || !/^[A-Za-z0-9_-]{43}$/.test(key) || bytes(seed,43).length !== 32 || bytes(key,43).length !== 32) throw new Error('Проверьте код приглашения.');
+  return { gid, seed, key };
+}
+async function rpc(ctx, name, args = {}) {
+  const service = new URL(SUPABASE_URL);
+  if (service.protocol !== 'https:' || service.username || service.password || service.origin + '/' !== service.href || !SUPABASE_KEY) throw new Error('Сервис аккаунтов ещё не настроен.');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    guard(ctx); if (!navigator.onLine) throw offline();
+    const session = await ensureAccountSession(attempt === 1); guard(ctx);
+    if (session?.uid !== ctx.uid || !session.accessToken) throw switched();
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(service.origin + '/rest/v1/rpc/' + name, { method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store', signal: controller.signal,
+        headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + session.accessToken, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(args) });
+      guard(ctx);
+      if (response.status === 401 && !attempt) continue;
+      if (!response.ok) {
+        if (response.status === 401) throw new Error('Сессия истекла. Войдите в аккаунт ещё раз.');
+        if (name === 'family_join') throw new Error('Приглашение недействительно, уже использовано или срок истёк.');
+        if (name === 'family_transfer') throw new Error('Перевод не подтверждён. Проверьте участников, сумму и историю.');
+        throw new Error('Действие недоступно. Обновите семейный бюджет и проверьте свои права.');
+      }
+      const result = await response.json(); guard(ctx); return result;
+    } catch (e) {
+      guard(ctx); if (e instanceof TypeError || e.name === 'AbortError') throw offline(); throw e;
+    } finally { clearTimeout(timeout); }
+  }
+}
+
+// Only the shareable projection is ever encrypted with a group key. A member can
+// decrypt this document, so private notes and unused personal categories are stripped first.
+function projectionLedger(ledger) {
+  const entries = Object.create(null), categories = Object.create(null);
+  for (const [id, version] of Object.entries(ledger.entries)) {
+    if (id.startsWith('demo-') || isFamilyTransfer(version.value)) continue;
+    const source = version.value;
+    let value = null;
+    if (source) {
+      const { type, amount, category, date, time } = source;
+      value = { id, type, amount, category, date, time, note: source.shareFamilyNote === true ? source.note : '' };
+      if (source.shareFamilyNote === true) value.shareFamilyNote = true;
+      if (ledger.categories[category]) categories[category] = ledger.categories[category];
+    }
+    entries[id] = { n: version.n, writer: version.writer, value };
+  }
+  return validateLedger({ v: 1, entries, categories });
+}
+function checkMoves(rows, uid, gid) {
+  if (!Array.isArray(rows)) throw corrupt();
+  const ids = new Set();
+  for (const r of rows) {
+    if (!r || ![r.id,r.family_id,r.sender_id,r.recipient_id].every(uuid) || r.sender_id === r.recipient_id ||
+      (gid ? r.family_id !== gid : r.sender_id !== uid && r.recipient_id !== uid) || !validDay(r.date) ||
+      !Number.isSafeInteger(r.amount_minor) || r.amount_minor < 1 || r.amount_minor > moneyLimit || ids.has(r.id)) throw corrupt();
+    ids.add(r.id);
+  }
+  return rows;
+}
+async function readMoves(ctx, gid = '') {
+  const all = [], pageSize = 1000;
+  let cursor;
+  for (;;) {
+    const args = { p_limit: pageSize };
+    if (gid) args.p_family = gid;
+    if (cursor) { args.p_before_date = cursor.date; args.p_before_id = cursor.id; }
+    const page = checkMoves(await rpc(ctx, gid ? 'family_member_transfers' : 'family_transfers', args), ctx.uid, gid);
+    if (page.length > pageSize || (cursor && page[0] && (page[0].date > cursor.date || page[0].date === cursor.date && page[0].id >= cursor.id))) throw corrupt();
+    all.push(...page);
+    if (page.length < pageSize) return checkMoves(all, ctx.uid, gid);
+    cursor = page.at(-1);
+  }
+}
+function dayTotals(moves, gid, uid) {
+  const amounts = new Map();
+  for (const move of moves) {
+    if (move.family_id === gid) continue;
+    const type = move.sender_id === uid ? 'expense' : 'income';
+    const key = move.date + ':' + type;
+    const sum = (amounts.get(key) || 0) + move.amount_minor;
+    if (!Number.isSafeInteger(sum)) throw corrupt();
+    amounts.set(key, sum);
+  }
+  return [...amounts.keys()].sort().map(key => { const [date, type] = key.split(':'); return { date, type, minor: amounts.get(key) }; });
+}
+function readProjection(raw) {
+  if (raw?.v !== 1 || typeof raw.alias !== 'string' || typeof raw.label !== 'string' || !Array.isArray(raw.archive)) throw corrupt();
+  const archive = raw.archive.map(item => {
+    if (!item || !validDay(item.date) || !['expense', 'income'].includes(item.type) || !Number.isSafeInteger(item.minor) || item.minor <= 0) throw corrupt();
+    return { date: item.date, type: item.type, minor: item.minor };
+  });
+  return { v: 1, alias: alias(raw.alias, ''), label: alias(raw.label, ''), ledger: projectionLedger(validateLedger(raw.ledger)), archive };
+}
+function format(gid, owner, members, label, moves) {
+  const next = empty(); next.group = { id: gid, name: label || 'Семья', ownerId: owner };
+  for (const { uid, doc } of members) {
+    next.members.push({ id: uid, name: doc?.alias || fallbackName(uid), role: uid === owner ? 'owner' : 'member' });
+    if (!doc) continue;
+    for (const { value } of Object.values(doc.ledger.entries)) {
+      if (!value) continue;
+      const custom = doc.ledger.categories[value.category], cat = getCategoryById(value.category);
+      next.transactions.push({ id: value.id, ownerId: uid, type: value.type, amount: value.amount, date: value.date, time: value.time,
+        category: value.category, categoryName: custom?.name || cat?.name || 'Другое', categoryColor: cat?.color || '#aaa0cc',
+        categoryIcon: cat?.icon || (value.type === 'expense' ? 'tag' : 'banknote'), note: value.shareFamilyNote === true ? value.note : '', hidden: value.shareFamilyNote !== true });
+    }
+    for (const entry of doc.archive) next.archivedTransfers.push({ ownerId: uid, date: entry.date, type: entry.type, amount: entry.minor / 100 });
+  }
+  next.transfers = moves.map(r => ({ id: r.id, fromId: r.sender_id, toId: r.recipient_id, amount: r.amount_minor / 100, date: r.date, time: '00:00' }));
+  return next;
+}
+function clone(x) { return JSON.parse(JSON.stringify(x)); }
+export function getFamilyState() {
+  const ctx = account();
+  const accessible = ctx && bound === ctx.code;
+  return { uid: ctx?.uid || null, phase: accessible ? phase : 'idle', error: accessible ? errorText : '', ...clone(accessible ? view : empty()) };
+}
+export function getPersonalTransferRows() {
+  const ctx = account(); if (!ctx || bound !== ctx.code) return [];
+  const names = new Map(view.members.map(m => [m.id, m.name]));
+  return personal.map(r => {
+    const sent = r.sender_id === ctx.uid, type = sent ? 'expense' : 'income';
+    const from = names.get(r.sender_id) || 'участника семьи', to = names.get(r.recipient_id) || 'участника семьи';
+    return { id: 'transfer-' + r.id, transfer: true, type, category: 'family-transfer-' + type, amount: r.amount_minor / 100,
+      date: r.date, time: '00:00', note: sent ? 'Перевод для ' + to : 'Перевод от ' + from, fromName: from, toName: to };
+  });
+}
+
+// IndexedDB keeps large offline snapshots out of the web storage quota. The only
+// cache payloads on disk are AES-GCM ciphertext under this signed-in account's key.
+let dbPromise;
+function db() {
+  if (!dbPromise) dbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open('kopeyka-private-families', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('cache');
+    req.onsuccess = () => { const db = req.result; db.onversionchange = () => { db.close(); dbPromise = null; }; resolve(db); };
+    req.onerror = req.onblocked = () => { dbPromise = null; reject(new Error('Хранилище семейного бюджета недоступно.')); };
+  });
+  return dbPromise;
+}
+async function cache(ctx, value, generation) {
+  const store = await db(); guard(ctx);
+  return new Promise((resolve, reject) => {
+    const tx = store.transaction('cache', value === undefined ? 'readonly' : 'readwrite');
+    const records = tx.objectStore('cache'); let result;
+    const get = records.get(ctx.uid);
+    get.onsuccess = () => {
+      try {
+        guard(ctx); result = get.result;
+        if (value === undefined || walletStorage.getItem(signal) !== generation) return;
+        if (value === null) records.delete(ctx.uid);
+        else if (!(result?.generation === generation && result?.gid === value.gid && result.rev > value.rev)) records.put(value, ctx.uid);
+      } catch { tx.abort(); }
+    };
+    tx.oncomplete = () => resolve(result);
+    tx.onabort = tx.onerror = () => reject(new Error('Не удалось сохранить семейный бюджет на устройстве.'));
+  });
+}
+const generation = () => walletStorage.getItem(signal);
+async function invalidate(ctx) {
+  guard(ctx);
+  head = null; ownProjection = null; lastCached = ''; updateView(empty(), personal);
+  try { walletStorage.setItem(signal, crypto.randomUUID()); } catch { /* IndexedDB is independent of the web storage quota. */ }
+  const gen = generation();
+  // Even if connectivity disappears immediately after a confirmed leave, keep
+  // the account's own transfer receipts available on its next offline launch.
+  try { await save(ctx, empty(), personal, null, gen); }
+  catch { await cache(ctx, null, gen).catch(() => {}); }
+  guard(ctx);
+}
+async function hydrate(ctx) {
+  const gen = generation(), row = await cache(ctx); guard(ctx);
+  if (!row || row.generation !== gen) return;
+  const data = await open(await ownKey(ctx), 'cache:' + ctx.uid, row.box, Number.MAX_SAFE_INTEGER); guard(ctx);
+  if (generation() !== gen) return;
+  if (data?.v !== 1 || !data.view || !Array.isArray(data.view.members) || !Array.isArray(data.view.transactions) || !Array.isArray(data.view.transfers) || !Array.isArray(data.view.archivedTransfers)) throw corrupt();
+  ownProjection = data.ownProjection ? projectionLedger(validateLedger(data.ownProjection)) : null;
+  updateView(data.view, checkMoves(data.personal, ctx.uid));
+  previewLocal();
+  // Always verify membership and your own ledger again once the network is back.
+}
+let lastCached = '';
+async function save(ctx, next, ownMoves, h, gen, ownLedger = null) {
+  guard(ctx);
+  if (generation() !== gen) { force = true; throw new Error('Состав семьи изменился. Обновите бюджет.'); }
+  ownProjection = ownLedger;
+  const data = { v: 1, view: next, personal: ownMoves, ownProjection };
+  updateView(next, ownMoves);
+  const serialized = JSON.stringify(data);
+  if (serialized !== lastCached) {
+    const box = await seal(await ownKey(ctx), 'cache:' + ctx.uid, data); guard(ctx);
+    await cache(ctx, { gid: h?.family_id || null, rev: h?.rev || 0, generation: gen, box }, gen);
+    guard(ctx); lastCached = serialized;
+  }
+  head = h;
+}
+
+function checkHead(value) {
+  if (value !== null && (!uuid(value?.family_id) || !revOK(value.rev))) throw corrupt();
+  return value === null ? null : { family_id: value.family_id, rev: value.rev };
+}
+function checkFamily(raw, uid) {
+  if (!raw || !uuid(raw.family_id) || !uuid(raw.owner_id) || !revOK(raw.rev) || !Array.isArray(raw.members)) throw corrupt();
+  const ids = new Set();
+  for (const m of raw.members) {
+    if (!uuid(m?.uid) || ids.has(m.uid) || !revOK(m.rev) || (m.rev === 0 ? m.data !== null : !m.data)) throw corrupt();
+    ids.add(m.uid);
+  }
+  if (!ids.has(uid) || !ids.has(raw.owner_id)) throw corrupt();
+  return ids;
+}
+async function exchange(ctx, full) {
+  const observed = await rpc(ctx, 'family_head');
+  const h = checkHead(observed); guard(ctx);
+  if (!full && !dirty && same(head, h)) return;
+  if (view.group && view.group.id !== h?.family_id) await invalidate(ctx);
+  let gen = generation();
+  if (!h) {
+    const ownMoves = await readMoves(ctx); guard(ctx);
+    await save(ctx, empty(), ownMoves, null, gen); return;
+  }
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = await rpc(ctx, 'family_state');
+    if (!raw) {
+      if (view.group) await invalidate(ctx);
+      gen = generation();
+      await save(ctx, empty(), await readMoves(ctx), null, gen); return;
+    }
+    const ids = checkFamily(raw, ctx.uid), gid = raw.family_id;
+    if (view.group && (view.group.id !== gid || view.members.some(m => !ids.has(m.id)))) { await invalidate(ctx); gen = generation(); }
+    const wrapped = await open(await ownKey(ctx), wrapLabel(gid, ctx.uid), raw.wrapped_key, 16384);
+    if (wrapped?.v !== 1 || typeof wrapped.alias !== 'string' || typeof wrapped.label !== 'string') throw corrupt();
+    const groupKey = await keyFor(wrapped.key), members = [];
+    for (const m of raw.members) {
+      const doc = m.rev ? readProjection(await open(groupKey, projectLabel(gid, m.uid, m.rev), m.data, 4194304)) : null;
+      members.push({ uid: m.uid, rev: m.rev, doc });
+    }
+    const [ownMoves, groupMoves] = await Promise.all([readMoves(ctx), readMoves(ctx, gid)]); guard(ctx);
+    const mine = members.find(m => m.uid === ctx.uid);
+    const label = alias(wrapped.label, '') || members.find(m => m.uid === raw.owner_id)?.doc?.label || members.find(m => m.doc?.label)?.doc.label || 'Семья';
+    const local = projectionLedger(captureLedger());
+    const ledger = mine.doc ? projectionLedger(mergeLedgers(local, mine.doc.ledger)) : local;
+    const next = { v: 1, alias: alias(wrapped.alias, fallbackName(ctx.uid)), label, ledger, archive: dayTotals(ownMoves, gid, ctx.uid) };
+    const verifiedHead = checkHead(raw);
+    if (!same(next, mine.doc)) {
+      const box = await seal(groupKey, projectLabel(gid, ctx.uid, mine.rev + 1), next, 4194304);
+      const rev = await rpc(ctx, 'family_publish', { p_family: gid, p_expected: mine.rev, p_data: box });
+      if (rev === 0) continue;
+      if (rev !== mine.rev + 1) throw corrupt();
+      mine.doc = next;
+      // This write moved the group head at least once. A subsequent probe also
+      // detects any other members' writes that raced with this snapshot.
+      verifiedHead.rev++; schedule(350);
+    }
+    await save(ctx, format(gid, raw.owner_id, members, label, groupMoves), ownMoves, verifiedHead, gen, ledger); return;
+  }
+  throw new Error('Семейный бюджет менялся на другом устройстве. Повторите обновление.');
+}
+function previewLocal() {
+  const ctx = account();
+  if (!ctx || bound !== ctx.code || !view.group || !ownProjection) return;
+  const shareable = projectionLedger(mergeLedgers(ownProjection, projectionLedger(captureLedger())));
+  if (same(ownProjection, shareable)) return;
+  ownProjection = shareable;
+  const doc = { ledger: shareable, archive: [] };
+  const rows = format(view.group.id, view.group.ownerId, [{ uid: ctx.uid, doc }], view.group.name, []).transactions;
+  const transactions = view.members.flatMap(m => m.id === ctx.uid ? rows : view.transactions.filter(row => row.ownerId === m.id));
+  updateView({ ...view, transactions }, personal);
+}
+function queue(job) { const result = tail.then(job); tail = result.catch(() => {}); return result; }
+let localEpoch = 0;
+function session() {
+  const current = account();
+  if (bound !== (current?.code || null)) {
+    bound = current?.code || null; ownProjection = null; dirty = force = true; head = null; lastCached = ''; localEpoch++;
+    updateView(empty(), []); setStatus('idle');
+    if (current) queue(() => hydrate(current)).catch(() => {});
+  }
+}
+async function synchronize(ctx, full) {
+  const epoch = localEpoch;
+  try {
+    await exchange(ctx, full); guard(ctx);
+    if (epoch === localEpoch) { dirty = false; force = false; } else schedule(120);
+    setStatus('ok'); return getFamilyState();
+  } catch (e) {
+    guard(ctx); force = true;
+    setStatus(navigator.onLine && e.message !== offline().message ? 'error' : 'offline', e.message);
+    throw e;
+  }
+}
+export function syncFamilyNow() {
+  session(); let ctx;
+  try { ctx = context(); } catch (e) { return Promise.reject(e); }
+  force = true;
+  return requestRefresh(ctx);
+}
+function requestRefresh(ctx) {
+  if (!refresh) refresh = queue(() => synchronize(ctx, force)).finally(() => { refresh = null; });
+  return refresh;
+}
+function schedule(delay = 200) {
+  if (!ready || !account() || document.hidden || !navigator.onLine) return;
+  clearTimeout(timer);
+  timer = setTimeout(() => { const ctx = account(); if (ctx) requestRefresh(ctx).catch(() => {}); }, delay);
+}
+function action(fn) {
+  session(); let ctx;
+  try { ctx = context(); } catch (e) { return Promise.reject(e); }
+  return queue(async () => {
+    guard(ctx);
+    try { return await fn(ctx); }
+    catch (e) { guard(ctx); force = true; schedule(350); throw e; }
+  });
+}
+async function refreshAfter(ctx) {
+  dirty = force = true; localEpoch++;
+  try { await synchronize(ctx, true); }
+  catch { schedule(800); } // The server already confirmed the action. Never send it twice to refresh a view.
+}
+function currentGroup() {
+  if (!view.group) throw new Error('Откройте семейный бюджет и обновите список участников.');
+  return view.group.id;
+}
+export function createFamily(name = 'Семья') {
+  return action(async ctx => {
+    const label = alias(name, '');
+    if (!label) throw new Error('Введите название семьи.');
+    const gid = crypto.randomUUID(), key = nonce();
+    const wrapped = await wrapping(ctx, gid, key, label);
+    const saved = await rpc(ctx, 'family_create', { p_family: gid, p_wrapped_key: wrapped });
+    if (saved !== gid) throw corrupt();
+    await invalidate(ctx); await refreshAfter(ctx); return gid;
+  });
+}
+export function createFamilyInvite() {
+  return action(async ctx => {
+    const gid = currentGroup(), raw = await rpc(ctx, 'family_state');
+    checkFamily(raw, ctx.uid); if (raw.family_id !== gid) throw new Error('Семья изменилась. Обновите список.');
+    const wrap = await open(await ownKey(ctx), wrapLabel(gid, ctx.uid), raw.wrapped_key, 16384);
+    const seed = nonce(), token = await inviteToken(wrap.key, gid, seed);
+    const sha = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(token)));
+    const hash = [...sha].map(x => x.toString(16).padStart(2, '0')).join('');
+    const expiresAt = await rpc(ctx, 'family_invite', { p_family: gid, p_token_hash: hash });
+    if (!Number.isFinite(Date.parse(expiresAt))) throw corrupt();
+    return { code: `KF1.${gid}.${seed}.${wrap.key}`, expiresAt };
+  });
+}
+export function joinFamily(input) {
+  return action(async ctx => {
+    const { gid, seed, key } = parseCode(input);
+    const token = await inviteToken(key, gid, seed);
+    const wrap = await wrapping(ctx, gid, key, '');
+    const saved = await rpc(ctx, 'family_join', { p_family: gid, p_token: token, p_wrapped_key: wrap, p_confirm: true });
+    if (saved !== gid) throw corrupt();
+    await invalidate(ctx); await refreshAfter(ctx); return gid;
+  });
+}
+export function leaveFamily() {
+  return action(async ctx => {
+    const gid = currentGroup();
+    if (await rpc(ctx, 'family_leave', { p_family: gid }) !== true) throw new Error('Не удалось подтвердить выход.');
+    await invalidate(ctx); await refreshAfter(ctx); return true;
+  });
+}
+export function removeFamilyMember(uid) {
+  return action(async ctx => {
+    const gid = currentGroup();
+    if (!uuid(uid) || uid === ctx.uid || view.group.ownerId !== ctx.uid) throw new Error('Исключить участника может владелец семьи.');
+    if (await rpc(ctx, 'family_remove', { p_family: gid, p_member: uid }) !== true) throw new Error('Не удалось подтвердить исключение.');
+    await invalidate(ctx); await refreshAfter(ctx); return true;
+  });
+}
+export function sendFamilyTransfer({ id, familyId, memberId, amount, date }) {
+  return action(async ctx => {
+    const minor = Math.round(amount * 100);
+    if (!uuid(id) || !uuid(familyId) || !uuid(memberId) || memberId === ctx.uid || !Number.isSafeInteger(minor) || minor <= 0 || minor > moneyLimit || minor / 100 !== amount || !validDay(date)) throw new Error('Проверьте получателя, дату и сумму перевода.');
+    const saved = await rpc(ctx, 'family_transfer', { p_family: familyId, p_id: id, p_to: memberId, p_amount_minor: minor, p_date: date });
+    if (saved !== id) throw corrupt();
+    if (!personal.some(row => row.id === id)) {
+      const receipt = { id, family_id: familyId, sender_id: ctx.uid, recipient_id: memberId, amount_minor: minor, date };
+      const rows = [receipt, ...personal].sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+      try { await save(ctx, view, rows, head, generation(), ownProjection); }
+      catch { guard(ctx); } // The immutable receipt can also be fetched on the next connection.
+    }
+    await refreshAfter(ctx); return id;
+  });
+}
+export const sendTransfer = sendFamilyTransfer;
+export function initFamilySync() {
+  if (ready) return;
+  ready = true; session();
+  const change = () => {
+    dirty = true; localEpoch++; schedule();
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(() => { try { previewLocal(); } catch { /* The next verified exchange reports validation errors. */ } }, 80);
+  };
+  for (const name of ['finance-changed','sync-applied','categories-changed']) window.addEventListener('kopeyka:' + name, change);
+  window.addEventListener('kopeyka:account-auth-changed', () => { session(); schedule(); });
+  window.addEventListener('storage', e => {
+    if (e.key === accountSelectionKey || e.key === null) { session(); schedule(); return; }
+    const key = logicalStorageKey(e.key);
+    if (key === signal) { force = true; head = null; ownProjection = null; lastCached = ''; updateView(empty(), personal); schedule(80); }
+    else if (key?.startsWith('kopeyka.sync.ledger.') || key === 'kopeyka.transactions.v1') change();
+  });
+  window.addEventListener('offline', () => { if (account()) setStatus('offline', 'Нет подключения к сети.'); });
+  for (const event of ['online','focus','pageshow']) window.addEventListener(event, () => schedule(100));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(100); });
+  setInterval(() => schedule(40), 20000);
+  if (account() && !navigator.onLine) setStatus('offline', 'Нет подключения к сети.');
+  schedule(70);
+}

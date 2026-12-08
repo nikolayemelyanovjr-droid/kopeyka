@@ -11,6 +11,8 @@ import { getAccountAuth, takeAccountNotice } from './account-auth.js';
 import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
 import { initAccountAvatar } from './account-avatar.js';
 import { renderAccount } from './account-panel.js';
+import { getFamilyState, getPersonalTransferRows, initFamilySync, sendTransfer } from './family-sync.js';
+import { renderFamily } from './family-panel.js';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#primary-nav');
@@ -19,6 +21,7 @@ const pages = {
   overview: ['Обзор', 'layout-dashboard'],
   operations: ['Операции', 'arrow-left-right'],
   reports: ['Отчёты', 'chart-no-axes-column-increasing'],
+  family: ['Семья', 'users-round'],
   account: ['Аккаунт', 'user-round'],
 };
 function requiresLogin() {
@@ -28,7 +31,8 @@ const periods = { day: 'День', week: 'Неделя', month: 'Месяц', ye
 function visibleTransactions() {
   if (requiresLogin()) return [];
   const records = getTransactions();
-  return getSyncStatus().connected ? records.filter(item => !item.id.startsWith('demo-')) : records;
+  const personal = activeAccountId || getSyncStatus().connected ? records.filter(item => !item.id.startsWith('demo-')) : records;
+  return activeAccountId ? personal.concat(getPersonalTransferRows()) : personal;
 }
 const state = { transactions: visibleTransactions(), period: 'month', anchor: new Date() };
 const todayFormat = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
@@ -37,6 +41,43 @@ const uppercaseFirst = text => text[0].toUpperCase() + text.slice(1);
 let noticeTimer;
 let historyRange = null;
 let historyCategory = '';
+let inviteCode = '';
+const pendingInviteKey = 'kopeyka.family.pending-invite';
+
+function captureInvite() {
+  const hash = location.hash;
+  if (!hash.startsWith('#family?')) return;
+  const code = new URLSearchParams(hash.slice(8)).get('invite') || '';
+  inviteCode = code.length <= 2048 ? code : '';
+  history.replaceState(null, '', '#family');
+  if (requiresLogin()) rememberInvite();
+}
+function rememberInvite() {
+  if (inviteCode) {
+    try { sessionStorage.setItem(pendingInviteKey, JSON.stringify({code: inviteCode, expires: Date.now() + 86400000})); }
+    catch { /* The invitation can also be pasted after login. */ }
+  }
+}
+function openFamilyAccount() {
+  rememberInvite();
+  navigate('account');
+}
+function consumeInvite() {
+  inviteCode = '';
+  try { sessionStorage.removeItem(pendingInviteKey); } catch { /* Storage is optional. */ }
+}
+function restoreInvite() {
+  captureInvite();
+  if (!activeAccountId || requiresLogin()) return;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(pendingInviteKey));
+    sessionStorage.removeItem(pendingInviteKey);
+    if (!inviteCode && saved?.expires > Date.now() && typeof saved.code === 'string') {
+      inviteCode = saved.code;
+      history.replaceState(null, '', '#family');
+    }
+  } catch { /* A fresh link or a manually entered code still works. */ }
+}
 
 function getPage() {
   if (requiresLogin()) return 'account';
@@ -63,7 +104,7 @@ function edit(transaction = null) {
     const records = getTransactions();
     if (transaction) {
       const latest = records.find(item => item.id === transaction.id);
-      if (!latest || Object.keys(transaction).some(key => latest[key] !== transaction[key])) {
+      if (!latest || latest.shareFamilyNote !== transaction.shareFamilyNote || Object.keys(transaction).some(key => latest[key] !== transaction[key])) {
         const message = latest ? 'Операция изменилась. Откройте её заново, чтобы увидеть актуальные данные.' : 'Операция уже удалена. Закройте форму, чтобы вернуться к списку.';
         throw new DOMException(message, 'InvalidStateError');
       }
@@ -72,6 +113,17 @@ function edit(transaction = null) {
   }
   openTransaction({
     transaction,
+    getFamilyContext() {
+      const { group, members, uid } = getFamilyState();
+      return group && !requiresLogin() ? { id: group.id, members: members.filter(member => member.id !== uid) } : null;
+    },
+    async onTransfer(details) {
+      await sendTransfer(details);
+      state.transactions = visibleTransactions();
+      state.anchor = new Date(details.date + 'T12:00:00');
+      render();
+      tell('Перевод записан');
+    },
     onSave(record) {
       const records = currentRecords().filter(item => item.id !== record.id);
       if (transaction?.id.startsWith('demo-')) record.id = 'entry-' + record.id.slice(5);
@@ -279,7 +331,7 @@ function renderDashboard() {
 }
 
 function renderPageHeader(page) {
-  const titles = { overview: 'Финансовый обзор', operations: 'Операции', reports: 'Отчёты', account: 'Аккаунт' };
+  const titles = { overview: 'Финансовый обзор', operations: 'Операции', reports: 'Отчёты', family: 'Семейный бюджет', account: 'Аккаунт' };
   const context = document.querySelector('#page-context');
   document.querySelector('.page-intro').classList.toggle('overview-intro', page === 'overview');
   document.querySelector('#page-title').textContent = titles[page];
@@ -299,7 +351,7 @@ function renderPageHeader(page) {
     slot.innerHTML = `<div class="period-wrap"><button class="period-button" aria-expanded="false" aria-label="Выбрать период: ${title}">${icon('calendar-days',16)}<span>${title}</span>${icon('chevron-down',14)}</button></div>`;
     slot.querySelector('button').onclick = openPeriodMenu;
   } else {
-    context.textContent = page === 'account' ? '' : page === 'reports' ? 'Сравнение доходов и расходов по периодам'
+    context.textContent = page === 'account' || page === 'family' ? '' : page === 'reports' ? 'Сравнение доходов и расходов по периодам'
       : historyRange ? periodTitle(state.period, state.anchor) : 'История доходов и расходов';
     if (page === 'operations' && historyRange) {
       slot.innerHTML = '<button class="outlined-button" id="clear-range">За всё время</button>';
@@ -317,13 +369,15 @@ function render() {
   document.title = pages[page][0] + ' — Копейка';
   if (page === 'account') {
     renderAccount(main, { openLegacySync: !activeAccountId && !requiresLogin() ? openSync : null });
+  } else if (page === 'family') {
+    renderFamily(main, {inviteCode, openAccount: openFamilyAccount, onInviteConsumed: consumeInvite});
   } else if (page === 'reports') {
     renderReports(main, state.transactions, { period: state.period, anchor: state.anchor });
   } else if (page === 'operations') {
     const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
     renderHistory(main, list, edit, historyCategory);
   } else renderDashboard();
-  document.querySelector('#demo-control').hidden = page === 'account' || !state.transactions.some(item => item.id.startsWith('demo-'));
+  document.querySelector('#demo-control').hidden = page === 'account' || page === 'family' || !state.transactions.some(item => item.id.startsWith('demo-'));
 }
 
 document.querySelector('#new-transaction').onclick = () => edit();
@@ -358,6 +412,7 @@ function showPage() {
   }
 }
 function handleRoute() {
+  captureInvite();
   if (location.hash === '#sync' && (activeAccountId || requiresLogin())) {
     history.replaceState(null, '', '#account');
     showPage();
@@ -371,6 +426,16 @@ function handleRoute() {
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', handleRoute);
+let transferSignature = '';
+window.addEventListener('kopeyka:family-changed', () => {
+  if (!isCurrentScope()) return;
+  const page = getPage();
+  const signature = JSON.stringify(getPersonalTransferRows());
+  const changed = signature !== transferSignature;
+  transferSignature = signature;
+  if (changed) state.transactions = visibleTransactions();
+  if (page === 'family' || (changed && page !== 'account')) render();
+});
 window.addEventListener('kopeyka:sync-applied', () => {
   state.transactions = visibleTransactions();
   if (getPage() !== 'account') render();
@@ -443,12 +508,14 @@ function positionControls() {
 }
 phoneLayout.addEventListener('change', positionControls);
 positionControls();
+restoreInvite();
 handleRoute();
 const accountNotice = takeAccountNotice();
 if (accountNotice) tell(accountNotice);
 if (activeAccountId && !requiresLogin()) {
   initAccountSync();
   initAccountAvatar();
+  initFamilySync();
 }
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Офлайн-режим недоступен', error)));

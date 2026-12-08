@@ -288,6 +288,11 @@ a { color: inherit; text-decoration: none; }
   #phone-download { display: inline-block; }
   .notice { bottom: 80px; }
 }
+@media (max-width: 440px) {
+  .navigation-dock { width: calc(100% - 16px); gap: 5px; }
+  #phone-action .new-transaction { width: 52px; justify-content: center; padding: 0; }
+  #phone-action .phone-action-label { display: none; }
+}
 @media (max-width: 355px) {
   .nav-item { font-size: 9px; padding-inline: 0; }
   #phone-action .new-transaction { padding-inline: 10px; }
