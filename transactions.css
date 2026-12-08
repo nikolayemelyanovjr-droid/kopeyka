@@ -45,6 +45,8 @@
   font-size: 14px; line-height: 1.4; font-weight: 600; letter-spacing: -.022em;
 }
 .tx-row-sub { display: none; color: var(--tx-muted); font-size: 12px; line-height: 1.4; }
+.tx-row-owner { color: var(--tx-muted); font-size: 12px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx-row-sub:empty { display: none; }
 .tx-chip {
   justify-self: start; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   padding: 5px 10px; border-radius: 999px; background: color-mix(in srgb, var(--tx-color) 13%, #fff);
@@ -227,7 +229,7 @@
 
 @container (max-width: 670px) {
   .tx-row { grid-template-columns: 42px minmax(0, 1fr) max-content 14px; gap: 12px; }
-  .tx-chip, .tx-row-date { display: none; }
+  .tx-chip, .tx-row-date, .tx-row-owner { display: none; }
   .tx-row-sub { display: block; }
 }
 @container (max-width: 420px) {

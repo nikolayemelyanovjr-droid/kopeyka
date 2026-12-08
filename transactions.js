@@ -55,34 +55,41 @@ function sorted(items) {
   return [...items].sort((a, b) => b.date.localeCompare(a.date) || b.time.localeCompare(a.time));
 }
 
-function rowFor(item, onEdit, grouped = false) {
-  const category = categoryFor(item);
+function rowFor(item, onEdit, grouped = false, { family = false, categoryLookup = categoryFor } = {}) {
+  const category = categoryLookup(item);
   const transfer = isFamilyTransfer(item);
+  const privateFamilyRow = family && item.hidden !== false;
   const node = button('tx-row');
   const badge = el('span', 'tx-row-icon');
   badge.style.setProperty('--tx-color', category.color);
   badge.append(glyph(category.icon, 20));
 
   const main = el('span', 'tx-row-main');
-  const title = el('span', 'tx-row-title', item.note || category.name);
+  const title = el('span', 'tx-row-title', privateFamilyRow ? category.name : item.note || category.name);
   const when = grouped ? (transfer ? '' : item.time) : relativeDay(item.date);
-  const mobileMeta = el('span', 'tx-row-sub', [category.name, when].filter(Boolean).join(' · '));
+  const mobileMeta = el('span', 'tx-row-sub', privateFamilyRow ? '' : [category.name, family && item.ownerName, when].filter(Boolean).join(' · '));
   main.append(title, mobileMeta);
+  if (family && !privateFamilyRow && item.ownerName) main.append(el('span', 'tx-row-owner', item.ownerName));
 
-  const tag = el('span', 'tx-chip', category.name);
+  const tag = el('span', 'tx-chip', privateFamilyRow ? '' : category.name);
+  if (privateFamilyRow) tag.style.visibility = 'hidden';
   tag.style.setProperty('--tx-color', category.color);
-  const date = el('span', 'tx-row-date', when);
+  const date = el('span', 'tx-row-date', privateFamilyRow ? '' : when);
   const sign = item.type === 'income' ? '+' : '−';
   const amount = el('span', 'tx-row-amount tx-' + item.type, sign + money(item.amount));
   node.append(badge, main, tag, date, amount, glyph('chevron-right', 16));
-  node.addEventListener('click', () => transfer ? openTransferDetails(item) : onEdit(item));
+  node.addEventListener('click', () => transfer && !family ? openTransferDetails(item) : onEdit(item));
   return node;
 }
 
-export function renderRows(list, onEdit) {
+export function renderRows(list, onEdit, options = {}) {
   const wrap = el('div', 'tx-rows');
-  const latest = sorted(list).slice(0, 5);
-  for (const item of latest) wrap.append(rowFor(item, onEdit));
+  const latest = sorted(list).slice(0, options.limit ?? 5);
+  for (const item of latest) {
+    const node = rowFor(item, onEdit, false, options);
+    if (options.rowKey) node.dataset.rowKey = options.rowKey(item);
+    wrap.append(node);
+  }
   if (!latest.length) wrap.append(el('p', 'tx-compact-empty', 'За выбранный период операций нет.'));
   return wrap;
 }

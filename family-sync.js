@@ -81,6 +81,44 @@ function alias(value, fallback) {
   const name = typeof value === 'string' ? [...value.normalize('NFKC').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()].slice(0, 60).join('') : '';
   return name && !name.includes('@') ? name : fallback;
 }
+const profileLabel = (gid, rev) => `profile:${gid}:${rev}`;
+function profileFields(name, description = '') {
+  if (typeof name !== 'string' || typeof description !== 'string') throw new Error('Проверьте название и описание семьи.');
+  name = name.normalize('NFC').trim();
+  description = description.normalize('NFC').replace(/\r\n?/g, '\n').trim();
+  if (!name || [...name].length > 60 || /[\p{Cc}]/u.test(name)) throw new Error('Введите название семьи длиной от 1 до 60 символов.');
+  if ([...description].length > 240 || /[\p{Cc}]/u.test(description.replaceAll('\n', ''))) throw new Error('Описание может содержать до 240 символов.');
+  return { name, description };
+}
+function profileRevision(raw) {
+  // Before the profile migration family_state returned neither field.
+  if (raw.profile_rev === undefined && raw.profile_data === undefined && raw.creator_id === undefined) return 0;
+  if (!uuid(raw.creator_id) || !revOK(raw.profile_rev) || (raw.profile_rev === 0 ? raw.profile_data !== null : !raw.profile_data)) throw corrupt();
+  return raw.profile_rev;
+}
+async function readProfile(raw, key) {
+  const rev = profileRevision(raw);
+  if (!rev) return null;
+  const data = await open(key, profileLabel(raw.family_id, rev), raw.profile_data, 16384);
+  if (data?.v !== 1 || typeof data.description !== 'string') throw corrupt();
+  const fields = profileFields(data.name, data.description);
+  if (fields.name !== data.name || fields.description !== data.description) throw corrupt();
+  return { ...fields, profileRevision: rev };
+}
+const profileError = (code, message) => Object.assign(new Error(message), { code });
+const conflict = () => profileError('FAMILY_PROFILE_CONFLICT', 'Профиль семьи уже изменён. Сверьте данные и сохраните ещё раз.');
+const forbidden = () => profileError('FAMILY_PROFILE_FORBIDDEN', 'Изменять профиль может создатель, пока он состоит в этой семье.');
+async function writeProfile(ctx, raw, key, wrapper, fields) {
+  if (raw.creator_id !== ctx.uid) throw forbidden();
+  const rev = profileRevision(raw);
+  const box = await seal(key, profileLabel(raw.family_id, rev + 1), { v: 1, ...fields }, 16384);
+  // The original creator's v1.9 devices give the wrapper's label precedence.
+  // Rewrap the *same* family key and pseudonym in the same profile CAS.
+  const wrapped = await seal(await ownKey(ctx), wrapLabel(raw.family_id, ctx.uid), { ...wrapper, label: fields.name }, 16384);
+  const saved = await rpc(ctx, 'family_update_profile', { p_family: raw.family_id, p_expected: rev, p_data: box, p_wrapped_key: wrapped });
+  if (saved !== 0 && saved !== rev + 1) throw corrupt();
+  return saved;
+}
 const fallbackName = id => 'Участник ' + id.slice(0, 4);
 async function wrapping(ctx, gid, key, label) {
   return seal(await ownKey(ctx), wrapLabel(gid, ctx.uid), { v: 1, key, label, alias: alias(getAccountName(), fallbackName(ctx.uid)) }, 16384);
@@ -115,6 +153,7 @@ async function rpc(ctx, name, args = {}) {
       if (response.status === 401 && !attempt) continue;
       if (!response.ok) {
         if (response.status === 401) throw new Error('Сессия истекла. Войдите в аккаунт ещё раз.');
+        if (name === 'family_update_profile' && response.status === 403) throw forbidden();
         if (name === 'family_join') throw new Error('Приглашение недействительно, уже использовано или срок истёк.');
         if (name === 'family_transfer') throw new Error('Перевод не подтверждён. Проверьте участников, сумму и историю.');
         throw new Error('Действие недоступно. Обновите семейный бюджет и проверьте свои права.');
@@ -189,8 +228,9 @@ function readProjection(raw) {
   });
   return { v: 1, alias: alias(raw.alias, ''), label: alias(raw.label, ''), ledger: projectionLedger(validateLedger(raw.ledger)), archive };
 }
-function format(gid, owner, members, label, moves) {
-  const next = empty(); next.group = { id: gid, name: label || 'Семья', ownerId: owner };
+function format(group, members, moves) {
+  const next = empty(); next.group = group;
+  const owner = group.ownerId;
   for (const { uid, doc } of members) {
     next.members.push({ id: uid, name: doc?.alias || fallbackName(uid), role: uid === owner ? 'owner' : 'member' });
     if (!doc) continue;
@@ -235,18 +275,18 @@ function db() {
   });
   return dbPromise;
 }
-async function cache(ctx, value, generation) {
+async function cache(ctx, value, generation, slot = ctx.uid) {
   const store = await db(); guard(ctx);
   return new Promise((resolve, reject) => {
     const tx = store.transaction('cache', value === undefined ? 'readonly' : 'readwrite');
     const records = tx.objectStore('cache'); let result;
-    const get = records.get(ctx.uid);
+    const get = records.get(slot);
     get.onsuccess = () => {
       try {
         guard(ctx); result = get.result;
         if (value === undefined || walletStorage.getItem(signal) !== generation) return;
-        if (value === null) records.delete(ctx.uid);
-        else if (!(result?.generation === generation && result?.gid === value.gid && result.rev > value.rev)) records.put(value, ctx.uid);
+        if (value === null) records.delete(slot);
+        else if (!(result?.generation === generation && result?.gid === value.gid && result.rev > value.rev)) records.put(value, slot);
       } catch { tx.abort(); }
     };
     tx.oncomplete = () => resolve(result);
@@ -271,6 +311,21 @@ async function hydrate(ctx) {
   const data = await open(await ownKey(ctx), 'cache:' + ctx.uid, row.box, Number.MAX_SAFE_INTEGER); guard(ctx);
   if (generation() !== gen) return;
   if (data?.v !== 1 || !data.view || !Array.isArray(data.view.members) || !Array.isArray(data.view.transactions) || !Array.isArray(data.view.transfers) || !Array.isArray(data.view.archivedTransfers)) throw corrupt();
+  const group = data.view.group;
+  if (group) {
+    group.creatorId ??= null;
+    group.description ??= '';
+    group.profileRevision ??= 0;
+    // A v1.9 tab may have replaced the shared offline view with its older schema.
+    // Recover the independent verified profile only for this active membership.
+    const cached = await cache(ctx, undefined, gen, ctx.uid + '/profile'); guard(ctx);
+    if (cached?.generation === gen && cached.gid === group.id && cached.rev >= group.profileRevision) {
+      const restored = await open(await ownKey(ctx), 'cached-profile:' + ctx.uid + ':' + group.id + ':' + cached.rev, cached.box, 16384);
+      if (!uuid(restored.creatorId)) throw corrupt();
+      Object.assign(group, profileFields(restored.name, restored.description), { creatorId: restored.creatorId, profileRevision: cached.rev });
+    }
+  }
+  guard(ctx); if (generation() !== gen) return;
   ownProjection = data.ownProjection ? projectionLedger(validateLedger(data.ownProjection)) : null;
   updateView(data.view, checkMoves(data.personal, ctx.uid));
   previewLocal();
@@ -283,6 +338,16 @@ async function save(ctx, next, ownMoves, h, gen, ownLedger = null) {
   ownProjection = ownLedger;
   const data = { v: 1, view: next, personal: ownMoves, ownProjection };
   updateView(next, ownMoves);
+  const group = next.group;
+  if (group?.profileRevision) {
+    const { id, profileRevision: rev, creatorId, name, description } = group;
+    const slot = ctx.uid + '/profile';
+    const prior = await cache(ctx, undefined, gen, slot); guard(ctx);
+    if (!prior || prior.gid !== id || prior.generation !== gen || prior.rev < rev) {
+      const box = await seal(await ownKey(ctx), 'cached-profile:' + ctx.uid + ':' + id + ':' + rev, { creatorId, name, description }, 16384);
+      await cache(ctx, { gid: id, rev, generation: gen, box }, gen, slot); guard(ctx);
+    }
+  } else if (!group) await cache(ctx, null, gen, ctx.uid + '/profile');
   const serialized = JSON.stringify(data);
   if (serialized !== lastCached) {
     const box = await seal(await ownKey(ctx), 'cache:' + ctx.uid, data); guard(ctx);
@@ -335,10 +400,21 @@ async function exchange(ctx, full) {
     const [ownMoves, groupMoves] = await Promise.all([readMoves(ctx), readMoves(ctx, gid)]); guard(ctx);
     const mine = members.find(m => m.uid === ctx.uid);
     const label = alias(wrapped.label, '') || members.find(m => m.uid === raw.owner_id)?.doc?.label || members.find(m => m.doc?.label)?.doc.label || 'Семья';
+    let profile = await readProfile(raw, groupKey);
+    if (view.group?.id === gid && (view.group.profileRevision || 0) > (profile?.profileRevision || 0)) throw corrupt();
+    const verifiedHead = checkHead(raw);
+    if (!profile) {
+      profile = { name: label, description: '', profileRevision: 0 };
+      if (raw.creator_id === ctx.uid) {
+        const saved = await writeProfile(ctx, raw, groupKey, wrapped, { name: label, description: '' });
+        if (!saved) continue;
+        profile.profileRevision = saved;
+        verifiedHead.rev++;
+      }
+    }
     const local = projectionLedger(captureLedger());
     const ledger = mine.doc ? projectionLedger(mergeLedgers(local, mine.doc.ledger)) : local;
-    const next = { v: 1, alias: alias(wrapped.alias, fallbackName(ctx.uid)), label, ledger, archive: dayTotals(ownMoves, gid, ctx.uid) };
-    const verifiedHead = checkHead(raw);
+    const next = { v: 1, alias: alias(wrapped.alias, fallbackName(ctx.uid)), label: alias(profile.name, label), ledger, archive: dayTotals(ownMoves, gid, ctx.uid) };
     if (!same(next, mine.doc)) {
       const box = await seal(groupKey, projectLabel(gid, ctx.uid, mine.rev + 1), next, 4194304);
       const rev = await rpc(ctx, 'family_publish', { p_family: gid, p_expected: mine.rev, p_data: box });
@@ -349,7 +425,8 @@ async function exchange(ctx, full) {
       // detects any other members' writes that raced with this snapshot.
       verifiedHead.rev++; schedule(350);
     }
-    await save(ctx, format(gid, raw.owner_id, members, label, groupMoves), ownMoves, verifiedHead, gen, ledger); return;
+    const group = { id: gid, ownerId: raw.owner_id, creatorId: raw.creator_id || null, ...profile };
+    await save(ctx, format(group, members, groupMoves), ownMoves, verifiedHead, gen, ledger); return;
   }
   throw new Error('Семейный бюджет менялся на другом устройстве. Повторите обновление.');
 }
@@ -360,7 +437,7 @@ function previewLocal() {
   if (same(ownProjection, shareable)) return;
   ownProjection = shareable;
   const doc = { ledger: shareable, archive: [] };
-  const rows = format(view.group.id, view.group.ownerId, [{ uid: ctx.uid, doc }], view.group.name, []).transactions;
+  const rows = format(view.group, [{ uid: ctx.uid, doc }], []).transactions;
   const transactions = view.members.flatMap(m => m.id === ctx.uid ? rows : view.transactions.filter(row => row.ownerId === m.id));
   updateView({ ...view, transactions }, personal);
 }
@@ -390,7 +467,8 @@ export function syncFamilyNow() {
   session(); let ctx;
   try { ctx = context(); } catch (e) { return Promise.reject(e); }
   force = true;
-  return requestRefresh(ctx);
+  // An in-flight probe may have read the family before the user tapped Refresh.
+  return refresh ? queue(() => synchronize(ctx, true)) : requestRefresh(ctx);
 }
 function requestRefresh(ctx) {
   if (!refresh) refresh = queue(() => synchronize(ctx, force)).finally(() => { refresh = null; });
@@ -428,6 +506,34 @@ export function createFamily(name = 'Семья') {
     const saved = await rpc(ctx, 'family_create', { p_family: gid, p_wrapped_key: wrapped });
     if (saved !== gid) throw corrupt();
     await invalidate(ctx); await refreshAfter(ctx); return gid;
+  });
+}
+export function updateFamilyProfile({ familyId, name, description = '', expectedRevision }) {
+  return action(async ctx => {
+    const fields = profileFields(name, description);
+    if (!uuid(familyId) || !revOK(expectedRevision) || expectedRevision >= Number.MAX_SAFE_INTEGER) throw new Error('Обновите профиль семьи.');
+    if (view.group?.id !== familyId || view.group.creatorId !== ctx.uid) throw forbidden();
+    const gen = generation();
+    const raw = await rpc(ctx, 'family_state');
+    if (!raw || raw.family_id !== familyId || raw.creator_id !== ctx.uid) { await refreshAfter(ctx); throw forbidden(); }
+    checkFamily(raw, ctx.uid);
+    const wrapper = await open(await ownKey(ctx), wrapLabel(familyId, ctx.uid), raw.wrapped_key, 16384);
+    if (wrapper?.v !== 1 || typeof wrapper.alias !== 'string' || typeof wrapper.label !== 'string') throw corrupt();
+    const key = await keyFor(wrapper.key);
+    const current = await readProfile(raw, key);
+    if ((current?.profileRevision || 0) !== expectedRevision) { await refreshAfter(ctx); throw conflict(); }
+    if (current && current.name === fields.name && current.description === fields.description) {
+      await refreshAfter(ctx); return getFamilyState().group;
+    }
+    const saved = await writeProfile(ctx, raw, key, wrapper, fields);
+    if (!saved) { await refreshAfter(ctx); throw conflict(); }
+    const group = { id: familyId, ownerId: raw.owner_id, creatorId: raw.creator_id, ...fields, profileRevision: saved };
+    if (gen === generation() && view.group?.id === familyId) {
+      try { await save(ctx, { ...view, group }, personal, head, gen, ownProjection); }
+      catch { guard(ctx); } // The server already confirmed the edit; the next read repairs the offline cache.
+    }
+    await refreshAfter(ctx);
+    return getFamilyState().group;
   });
 }
 export function createFamilyInvite() {
