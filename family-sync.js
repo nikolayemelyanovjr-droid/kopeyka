@@ -372,13 +372,29 @@ function checkFamily(raw, uid) {
   return ids;
 }
 async function exchange(ctx, full) {
-  const observed = await rpc(ctx, 'family_head');
-  const h = checkHead(observed); guard(ctx);
-  if (!full && !dirty && same(head, h)) return;
+  let h, headError;
+  try { h = checkHead(await rpc(ctx, 'family_head')); }
+  catch (error) { guard(ctx); headError = error; }
+  guard(ctx);
+  if (!headError && !full && !dirty && same(head, h)) return;
+
+  // A transfer is already committed by the sender. The recipient's own
+  // receipts must not depend on fetching or publishing a family projection.
+  const receiptGeneration = generation();
+  const ownMoves = await readMoves(ctx); guard(ctx);
+  if (generation() !== receiptGeneration) throw new Error('Состав семьи изменился. Обновите бюджет.');
+  if (!same(ownMoves, personal)) {
+    try { await save(ctx, view, ownMoves, head, receiptGeneration, ownProjection); }
+    catch (error) {
+      guard(ctx);
+      if (generation() !== receiptGeneration) throw error;
+      // The confirmed receipts remain visible even if offline caching fails.
+    }
+  }
+  if (headError) throw headError;
   if (view.group && view.group.id !== h?.family_id) await invalidate(ctx);
   let gen = generation();
   if (!h) {
-    const ownMoves = await readMoves(ctx); guard(ctx);
     await save(ctx, empty(), ownMoves, null, gen); return;
   }
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -386,7 +402,7 @@ async function exchange(ctx, full) {
     if (!raw) {
       if (view.group) await invalidate(ctx);
       gen = generation();
-      await save(ctx, empty(), await readMoves(ctx), null, gen); return;
+      await save(ctx, empty(), ownMoves, null, gen); return;
     }
     const ids = checkFamily(raw, ctx.uid), gid = raw.family_id;
     if (view.group && (view.group.id !== gid || view.members.some(m => !ids.has(m.id)))) { await invalidate(ctx); gen = generation(); }
@@ -397,12 +413,13 @@ async function exchange(ctx, full) {
       const doc = m.rev ? readProjection(await open(groupKey, projectLabel(gid, m.uid, m.rev), m.data, 4194304)) : null;
       members.push({ uid: m.uid, rev: m.rev, doc });
     }
-    const [ownMoves, groupMoves] = await Promise.all([readMoves(ctx), readMoves(ctx, gid)]); guard(ctx);
+    const groupMoves = await readMoves(ctx, gid); guard(ctx);
     const mine = members.find(m => m.uid === ctx.uid);
     const label = alias(wrapped.label, '') || members.find(m => m.uid === raw.owner_id)?.doc?.label || members.find(m => m.doc?.label)?.doc.label || 'Семья';
     let profile = await readProfile(raw, groupKey);
     if (view.group?.id === gid && (view.group.profileRevision || 0) > (profile?.profileRevision || 0)) throw corrupt();
     const verifiedHead = checkHead(raw);
+    const receiptsMayHaveChanged = !same(h, verifiedHead);
     if (!profile) {
       profile = { name: label, description: '', profileRevision: 0 };
       if (raw.creator_id === ctx.uid) {
@@ -426,7 +443,11 @@ async function exchange(ctx, full) {
       verifiedHead.rev++; schedule(350);
     }
     const group = { id: gid, ownerId: raw.owner_id, creatorId: raw.creator_id || null, ...profile };
-    await save(ctx, format(group, members, groupMoves), ownMoves, verifiedHead, gen, ledger); return;
+    await save(ctx, format(group, members, groupMoves), ownMoves, verifiedHead, gen, ledger);
+    // A transfer can commit after we read receipts but before family_state.
+    // Never use that later revision to skip our next personal probe.
+    if (receiptsMayHaveChanged) { head = null; schedule(350); }
+    return;
   }
   throw new Error('Семейный бюджет менялся на другом устройстве. Повторите обновление.');
 }

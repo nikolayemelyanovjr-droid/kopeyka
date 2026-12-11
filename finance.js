@@ -14,7 +14,7 @@ const builtInCategories = [
   { id: "other-income", name: "Другое", type: "income", icon: "coins", color: "#b9b9c7" }
 ];
 const transferCategories = ["expense", "income"].map(type => ({
-  id: "family-transfer-" + type, name: "Перевод семье", type,
+  id: "family-transfer-" + type, name: type === "income" ? "Перевод от семьи" : "Перевод семье", type,
   icon: "arrow-left-right", color: "#ae9bd8", virtual: true
 }));
 

@@ -231,8 +231,10 @@ function renderPageHeader(page) {
   }
 }
 
+let updatePersonalReport = null;
 function render() {
   const page = getPage();
+  updatePersonalReport = null;
   renderPageHeader(page);
   document.body.classList.toggle('account-locked', requiresLogin());
   nav.innerHTML = Object.entries(pages).filter(([key]) => !requiresLogin() || key === 'account').map(([key, [name, glyph]]) =>
@@ -243,7 +245,7 @@ function render() {
   } else if (page === 'family') {
     renderFamily(main, {inviteCode, openAccount: openFamilyAccount, onInviteConsumed: consumeInvite});
   } else if (page === 'reports') {
-    renderReports(main, state.transactions, { period: state.period, anchor: state.anchor });
+    updatePersonalReport = renderReports(main, state.transactions, { period: state.period, anchor: state.anchor });
   } else if (page === 'operations') {
     const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
     renderHistory(main, list, edit, historyCategory);
@@ -305,11 +307,14 @@ window.addEventListener('kopeyka:family-changed', () => {
   const changed = signature !== transferSignature;
   transferSignature = signature;
   if (changed) state.transactions = visibleTransactions();
-  if (page === 'family' || (changed && page !== 'account')) render();
+  if (changed && page === 'reports' && updatePersonalReport && !requiresLogin()) updatePersonalReport(state.transactions);
+  else if (page === 'family' || (changed && page !== 'account')) render();
 });
 window.addEventListener('kopeyka:sync-applied', () => {
   state.transactions = visibleTransactions();
-  if (getPage() !== 'account') render();
+  const page = getPage();
+  if (page === 'reports' && updatePersonalReport && !requiresLogin()) updatePersonalReport(state.transactions);
+  else if (page !== 'account') render();
 });
 function verifyPageScope() {
   if (isCurrentScope()) return true;
