@@ -14,7 +14,7 @@ import { renderAccount } from './account-panel.js';
 import { getFamilyState, getPersonalTransferFreshness, getPersonalTransferRows, initFamilySync, wakeFamilySync, sendTransfer } from './family-sync.js?v=13';
 import { renderFamily } from './family-panel.js?v=13';
 
-import { mountSectionSwipe } from './section-swipe.js';
+import { mountSectionSwipe } from './section-swipe.js?v=2';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#primary-nav');
@@ -302,7 +302,7 @@ function handleRoute() {
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', handleRoute);
-mountSectionSwipe(main, { sections: Object.keys(pages), currentSection: getPage, navigate, enabled: () => !requiresLogin() });
+mountSectionSwipe(document.querySelector('.workspace-shell'), { sections: Object.keys(pages), currentSection: getPage, navigate, enabled: () => !requiresLogin() });
 let transferSignature = '';
 window.addEventListener('kopeyka:family-changed', () => {
   if (!isCurrentScope()) return;

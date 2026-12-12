@@ -123,6 +123,8 @@
   motionButton.addEventListener('click', () => { motion = moving() ? 'off' : 'on'; apply(); save(motionKey,motion); });
   document.addEventListener('visibilitychange', syncMotion);
   window.addEventListener('resize', syncMotion);
+  window.addEventListener('pageshow', syncMotion);
+  window.addEventListener('pagehide', stop);
   reduced.addEventListener?.('change',apply);
   window.addEventListener('storage', event => {
     if (event.key === key) { enabled = event.newValue !== 'off'; apply(); }

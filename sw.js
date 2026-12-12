@@ -1,13 +1,13 @@
 const cachePrefix = 'kopeyka-shell-';
-const cacheName = cachePrefix + 'v23';
+const cacheName = cachePrefix + 'v24';
 const scope = self.registration.scope;
 const shell = [
   'index.html',
-  'styles.css',
+  'styles.css?v=2',
   'christmas.css?v=21',
-  'christmas.js?v=22',
-  'app.js?v=14',
-  'section-swipe.js',
+  'christmas.js?v=23',
+  'app.js?v=15',
+  'section-swipe.js?v=2',
   'overview.js',
   'charts.js',
   'finance.js',
