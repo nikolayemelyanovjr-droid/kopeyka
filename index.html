@@ -17,13 +17,28 @@
   <link rel="stylesheet" href="./sync.css">
   <link rel="stylesheet" href="./account.css">
   <link rel="stylesheet" href="./family.css?v=13">
+  <link rel="stylesheet" href="./christmas.css?v=14">
   <link rel="preload" href="./fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
+  <div class="christmas-snow" aria-hidden="true">
+    <i style="--x:4%;--s:3px;--drift:-7px;--t:27s;--offset:-17s"></i>
+    <i style="--x:13%;--s:8px;--drift:14px;--t:29s;--offset:-28s"></i>
+    <i style="--x:22%;--s:3px;--drift:-13px;--t:25s;--offset:-20s"></i>
+    <i style="--x:32%;--s:8px;--drift:8px;--t:33s;--offset:-27s"></i>
+    <i style="--x:41%;--s:8px;--drift:8px;--t:26s;--offset:-24s"></i>
+    <i style="--x:49%;--s:6px;--drift:21px;--t:34s;--offset:-29s"></i>
+    <i style="--x:57%;--s:4px;--drift:-27px;--t:32s;--offset:-20s"></i>
+    <i style="--x:64%;--s:3px;--drift:-20px;--t:22s;--offset:-10s"></i>
+    <i style="--x:72%;--s:3px;--drift:1px;--t:30s;--offset:-1s"></i>
+    <i style="--x:80%;--s:6px;--drift:16px;--t:29s;--offset:-11s"></i>
+    <i style="--x:89%;--s:4px;--drift:-2px;--t:24s;--offset:-9s"></i>
+    <i style="--x:96%;--s:5px;--drift:-5px;--t:33s;--offset:-25s"></i>
+  </div>
   <a class="skip-link" href="#main">К содержанию</a>
   <aside class="site-sidebar" aria-label="Копейка">
     <div class="brand-bar">
-      <a class="brand" href="#overview" aria-label="Копейка — обзор"><img src="./app-icon.svg" alt="" width="36" height="36"><span>Копейка</span></a>
+      <a class="brand" href="#overview" aria-label="Копейка — обзор"><span class="brand-mark"><img src="./app-icon.svg" alt="" width="36" height="36"><svg class="christmas-hat" viewBox="0 0 42 28" aria-hidden="true" focusable="false"><path fill="#ad3e58" d="M5 22C7 16 11 8 19 5c8-3 15 0 19 5-6-2-9 0-11 5l2 5z"/><path fill="#d55a68" d="M6 20C10 12 16 7 22 6c-4 3-7 6-10 13z"/><path d="M4.6 22c5-1.6 16-3 23-3" stroke="#dacff1" stroke-width="8" stroke-linecap="round"/><path d="M4.6 21.3c5-1.6 16-3 23-3" stroke="#fff9f3" stroke-width="6.5" stroke-linecap="round"/><circle cx="37" cy="10" r="4.3" fill="#fff9f3" stroke="#d7c6ea" stroke-width=".7"/></svg></span><span class="brand-name">Копейка</span></a>
       <div class="brand-tools"><div id="phone-tools"></div><div id="phone-sync"></div></div>
     </div>
     <div id="wide-action"><button id="new-transaction" class="new-transaction" type="button" aria-label="Добавить операцию" title="Добавить операцию"><span class="button-plus" aria-hidden="true">+</span><span class="wide-action-label">Новая операция</span><span class="phone-action-label">Добавить</span></button></div>
@@ -38,16 +53,40 @@
   </aside>
   <div class="workspace-shell">
     <div class="workspace-inner">
+      <div class="christmas-garland" aria-hidden="true">
+        <svg viewBox="0 0 450 49" focusable="false">
+          <path d="M2 5C42 5 62 21 112 21s69-16 112-16c43 0 62 16 112 16S405 5 448 5" fill="none" stroke="#82729f" stroke-opacity=".62" stroke-width="1.25"/>
+          <path d="M304 19v13m34-11v8" stroke="#9382ab" stroke-width="1" stroke-linecap="round" fill="none"/>
+          <g class="christmas-ornaments">
+            <rect x="301.3" y="30" width="5.4" height="4" rx="1" fill="#aa8a6e"/><circle cx="304" cy="40" r="7" fill="#9b7ac1"/>
+            <path d="M300 37q4 4 8 0m-9 5q5 3 10 0" fill="none" stroke="#f1dcfb" stroke-width="1.1" stroke-linecap="round"/>
+            <rect x="335.7" y="28" width="4.6" height="3" rx="1" fill="#b49667"/><path d="M338 30q13 6 0 13-13-7 0-13" fill="#d29a70"/>
+            <path d="M338 33q-3 3-2 6" fill="none" stroke="#fff1d2" stroke-width="1.1" stroke-linecap="round"/>
+          </g>
+          <path d="M21 6v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="21" cy="11" rx="2.15" ry="3" fill="#dd9b73"/>
+          <path d="M57 14v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="57" cy="19" rx="2.15" ry="3" fill="#a48ac9"/>
+          <path d="M94 20v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="94" cy="25" rx="2.15" ry="3" fill="#78aa97"/>
+          <path d="M131 20v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="131" cy="25" rx="2.15" ry="3" fill="#d3909f"/>
+          <path d="M168 14v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="168" cy="19" rx="2.15" ry="3" fill="#d9ac69"/>
+          <path d="M205 7v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="205" cy="12" rx="2.15" ry="3" fill="#a48ac9"/>
+          <path d="M243 7v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="243" cy="12" rx="2.15" ry="3" fill="#79ab9a"/>
+          <path d="M280 14v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="280" cy="19" rx="2.15" ry="3" fill="#dc9c74"/>
+          <path d="M364 20v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="364" cy="25" rx="2.15" ry="3" fill="#ddac70"/>
+          <path d="M402 13v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="402" cy="18" rx="2.15" ry="3" fill="#ad8cc9"/>
+          <path d="M431 6v3" stroke="#8a7a9e" stroke-width="1"/><ellipse cx="431" cy="11" rx="2.15" ry="3" fill="#79ab9a"/>
+        </svg>
+      </div>
       <header class="page-intro">
         <div class="heading-block"><h1 id="page-title">Финансовый обзор</h1><div id="page-context" class="intro-date"></div></div>
         <div class="page-tools"><div id="period-slot"></div></div>
       </header>
       <main id="main" class="app-main" tabindex="-1"></main>
-      <footer class="page-footer"><span>Копейка <i></i> Личные финансы</span><div class="footer-actions"><button id="demo-control" type="button" hidden>Убрать демоданные</button><a id="phone-download" href="./kopeyka.apk" download="Копейка.apk" hidden>Скачать для Android</a></div></footer>
+      <footer class="page-footer"><span>Копейка <i></i> Личные финансы</span><div class="footer-actions"><button id="christmas-toggle" class="christmas-toggle" type="button" aria-label="Рождественские украшения" aria-pressed="true" hidden><span>Украшения</span><small aria-hidden="true">вкл.</small></button><button id="demo-control" type="button" hidden>Убрать демоданные</button><a id="phone-download" href="./kopeyka.apk" download="Копейка.apk" hidden>Скачать для Android</a></div></footer>
     </div>
   </div>
   <div id="notice" class="notice" role="status"></div>
   <dialog id="utility-dialog" class="utility-dialog"></dialog>
+  <script defer src="./christmas.js?v=14"></script>
   <script type="module" src="./app.js?v=13"></script>
 </body>
 </html>

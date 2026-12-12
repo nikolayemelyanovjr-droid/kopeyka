@@ -17,7 +17,7 @@ site_files=(
     sync-ledger.js sync-cloud.js sync-panel.js sync.css
     account-scope.js account-config.js account-auth.js account-sync.js account-panel.js account-avatar.js account.css
     family-sync.js family-realtime.js family-panel.js family.css
-    styles.css reports.css transactions.css manifest.webmanifest
+    styles.css christmas.css christmas.js reports.css transactions.css manifest.webmanifest
     kopeyka-coins.svg app-icon.svg
     app-icon-192.png app-icon-512.png app-icon-maskable.png lucide-LICENSE
 )
