@@ -19,8 +19,14 @@
   const random = (lo, hi) => lo + Math.random() * (hi - lo);
   const canDraw = () => !!ctx && enabled && !document.hidden;
   function seed(initial) {
-    return { x: random(0, w), y: initial ? random(0, h) : -6, size: random(1.3, 4),
-      fall: random(24, 78), sway: random(12, 27), phase: random(0, Math.PI * 2), pace: random(.46, .74) };
+    const heading = random(0, Math.PI / 3);
+    const axes = Array.from({ length: 3 }, (_, i) => {
+      const angle = heading + i * Math.PI / 3;
+      return [Math.cos(angle), Math.sin(angle)];
+    });
+    return { x: random(0, w), y: initial ? random(0, h) : -7,
+      size: random(1.05, 4.65), axes, fall: random(24, 78), sway: random(12, 27),
+      phase: random(0, Math.PI * 2), pace: random(.46, .74) };
   }
   function resize() {
     if (!ctx || !enabled) return;
@@ -43,20 +49,35 @@
     if (particles.length > count) particles.length = count;
     while (particles.length < count) particles.push(seed(true));
   }
-  function layer(fill, edge) {
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    for (const p of particles) {
-      ctx.moveTo(p.x + p.size + edge, p.y);
-      ctx.arc(p.x, p.y, p.size + edge, 0, Math.PI * 2);
-    }
-    ctx.fill();
+  function line(x1, y1, x2, y2) {
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
   }
   function draw() {
     ctx.clearRect(0, 0, w, h);
-    // White flecks stay visible on a light background thanks to the icy blue rim.
-    layer('rgba(67, 117, 164, .40)', 1.05);
-    layer('#fff', 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (const { x, y, size, axes } of particles) {
+      // Tiny flakes keep a readable asterisk; larger ones get forks on all six arms.
+      for (const [ux, uy] of axes) {
+        const dx = ux * size, dy = uy * size;
+        line(x + dx, y + dy, x - dx, y - dy);
+        if (size < 2.85) continue;
+        for (const sign of [-1, 1]) {
+          const fx = dx * sign, fy = dy * sign;
+          const ox = x + fx * .54, oy = y + fy * .54;
+          line(ox - fy * .25 + fx * .27, oy + fx * .25 + fy * .27, ox, oy);
+          line(ox, oy, ox + fy * .25 + fx * .27, oy - fx * .25 + fy * .27);
+        }
+      }
+    }
+    ctx.lineWidth = 1.65;
+    ctx.strokeStyle = 'rgba(63, 117, 165, .62)';
+    ctx.stroke();
+    ctx.lineWidth = .62;
+    ctx.strokeStyle = 'rgba(249, 253, 255, .87)';
+    ctx.stroke();
   }
   function stop() {
     cancelAnimationFrame(frame); frame = 0; last = null;
@@ -71,7 +92,7 @@
       p.y += p.fall * dt;
       p.phase += p.pace * dt;
       p.x += Math.sin(p.phase) * p.sway * dt;
-      if (p.y > h + 6) particles[i] = seed(false);
+      if (p.y > h + 7) particles[i] = seed(false);
       else if (p.x < -12) p.x = w + 10;
       else if (p.x > w + 12) p.x = -10;
     }
