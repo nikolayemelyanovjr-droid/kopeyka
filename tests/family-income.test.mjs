@@ -96,7 +96,7 @@ test('two isolated family accounts: received transfer counts in personal income 
     create function auth.uid() returns uuid language sql stable as $fn$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $fn$;
     grant usage on schema auth to authenticated;`);
   for(const name of ['family-schema.sql','family-profile.sql']) await db.exec(await readFile(src(name),'utf8'));
-  for(const name of ['family-sync.js','sync-ledger.js','finance.js']) await copyFile(src(name),root+'/'+name);
+  for(const name of ['family-sync.js','family-realtime.js','sync-ledger.js','finance.js']) await copyFile(src(name),root+'/'+name);
   await Promise.all(Object.entries({
     'worker.mjs':workerCode,'account-scope.js':stubScope,'account-auth.js':stubAuth,
     'package.json':'{"type":"module"}','account-sync.js':"export const getAccountName=()=> 'Тест';",

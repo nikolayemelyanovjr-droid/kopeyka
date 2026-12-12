@@ -1,4 +1,4 @@
-import { dateKey, getCategoryById, inRange, money, periodTitle, rangeFor, shiftPeriod, totals } from './finance.js';
+import { dateKey, getCategoryById, inRange, isFamilyTransfer, money, periodTitle, rangeFor, shiftPeriod, totals } from './finance.js';
 import { icon } from './icons.js';
 import { recordUsage } from './usage.js';
 import { createUsagePanel } from './usage-panel.js';
@@ -16,6 +16,31 @@ const metrics = [
   { key: 'net', title: 'Итог за период', symbol: 'wallet' },
 ];
 
+const weeklyBigDefault = 10000;
+const weeklyTables = [
+  ['daily', 'Обычные расходы'], ['large', 'Крупные покупки'],
+  ['received', 'Получено от семьи'], ['sent', 'Переведено семье'],
+];
+export function weeklyBreakdown(rows, transferRows, threshold) {
+  const sums = { daily:0, large:0, received:0, sent:0 };
+  for (const row of rows) {
+    if (row.type !== 'expense' || isFamilyTransfer(row) || row.transfer === true) continue;
+    const value = Math.round(row.amount * 100);
+    sums[value >= Math.round(threshold * 100) ? 'large' : 'daily'] += value;
+  }
+  for (const row of transferRows) {
+    if (!isFamilyTransfer(row) && row.transfer !== true) continue;
+    sums[row.type === 'expense' ? 'sent' : 'received'] += Math.round(row.amount * 100);
+  }
+  return sums;
+}
+function weeklyRows(now, other, familyTotals, transferFreshness) {
+  const lines = familyTotals ? [['daily','Обычные расходы'],['large','Крупные покупки'],['sent','Переводы внутри семьи']]
+    : weeklyTables;
+  return lines.map(([key,label])=>`<div class="rp-week-line"><strong>${label}</strong>
+    <b>${!familyTotals&&transferFreshness&&!transferFreshness.verifiedAt&&['sent','received'].includes(key)&&!now[key]?'Не проверено':money(now[key]/100)}</b>
+    <span>${!familyTotals&&transferFreshness&&!transferFreshness.verifiedAt&&['sent','received'].includes(key)&&!other[key]?'Не проверено':money(other[key]/100)}</span></div>`).join('');
+}
 function initialDate(value) {
   const date = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
     ? new Date(value + 'T12:00:00') : new Date(value || Date.now());
@@ -97,6 +122,12 @@ export function renderReports(container, transactions, initial = {}) {
   let categoryType = initial.categoryType === 'income' ? 'income' : 'expense';
   const usagePanel = initial.showUsage === false ? null : createUsagePanel();
   const categoryFor = initial.categoryFor || (row => getCategoryById(row.category));
+  let transferRows = initial.transferRows ?? null;
+  let familyTotals = initial.familyTotals === true;
+  let transferFreshness = initial.transferFreshness ?? null;
+  let threshold = initial.threshold ?? weeklyBigDefault;
+  let expenseFocus = initial.expenseFocus === 'daily' ? 'daily' : 'all';
+  const keepDaily = item => !isFamilyTransfer(item) && item.transfer !== true && Math.round(item.amount * 100) < Math.round(threshold * 100);
 
   function updateAmounts() {
     const other = comparison === 'previous' ? shiftPeriod(period, anchor, -1) : customAnchor;
@@ -108,7 +139,25 @@ export function renderReports(container, transactions, initial = {}) {
     const previousTotals = totals(previousList);
     container.querySelector('.rp-metrics').innerHTML = metrics.map(metric =>
       metricCard(metric, currentTotals, previousTotals, currentTitle, previousTitle)).join('');
-    container.querySelector('.rp-category-list').replaceChildren(categoryRows(currentList, previousList, categoryType, categoryFor));
+    const breakdown = container.querySelector('.rp-week');
+    if (breakdown) {
+      const currentTransfers = transferRows === null ? currentList : inRange(transferRows, rangeFor(period, anchor));
+      const otherTransfers = transferRows === null ? previousList : inRange(transferRows, rangeFor(period, other));
+      breakdown.querySelector('.rp-week-rows').innerHTML = weeklyRows(
+        weeklyBreakdown(currentList,currentTransfers,threshold), weeklyBreakdown(previousList,otherTransfers,threshold),familyTotals,transferFreshness);
+      const note = breakdown.querySelector('.rp-week-transfer-note');
+      if (familyTotals) note.textContent = 'Сумма каждого семейного перевода показана один раз. В доходы и расходы семьи переводы не входят.';
+      else if (transferFreshness) {
+        const at = transferFreshness.verifiedAt;
+        const stale = at && Date.now() - at > 95000;
+        const when = at && new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(at);
+        note.textContent = at ? (stale ? 'Переводы показаны по данным на ' : 'Переводы проверены: ') + when + '. Они не считаются заработком или покупками.'
+          : 'Свежесть данных о переводах ещё не подтверждена. Показаны доступные записи.';
+      } else note.textContent = 'Переводы показаны отдельно от покупок и заработка.';
+    }
+    const daily = period === 'week' && categoryType === 'expense' && expenseFocus === 'daily';
+    container.querySelector('.rp-category-list').replaceChildren(categoryRows(daily?currentList.filter(keepDaily):currentList,
+      daily?previousList.filter(keepDaily):previousList,categoryType,categoryFor));
   }
 
   function render(focusAction) {
@@ -139,6 +188,16 @@ export function renderReports(container, transactions, initial = {}) {
         </div>
       </section>
       <div class="rp-metrics"></div>
+      ${period === 'week' ? `<section class="rp-breakdown rp-week" aria-label="Структура недели">
+        <div class="rp-category-heading"><h2>Структура недели</h2><label>Крупная покупка от, ₽
+          <input type="number" data-rp="large-threshold" min="1" max="1000000000" step="1" value="${threshold}" required></label></div>
+        <p>Порог одинаков для обеих недель. Крупная покупка не обязательно разовая; это деление по сумме одной операции.</p>
+        <div class="rp-week-line rp-week-label"><span></span><b>${currentTitle}</b><span>${previousTitle}</span></div>
+        <div class="rp-week-rows"></div><p class="rp-week-transfer-note"></p>
+        <div class="rp-segment rp-segment--small" aria-label="Какие расходы сравнивать" role="group">
+          <button type="button" data-rp="focus-all" aria-pressed="${expenseFocus==='all'}">Все категории</button>
+          <button type="button" data-rp="focus-daily" aria-pressed="${expenseFocus==='daily'}">Только обычные</button></div>
+        </section>` : ''}
       <section class="rp-breakdown">
         <div class="rp-category-heading"><h2>Сравнение по категориям</h2>
           <div class="rp-segment rp-segment--small" role="group" aria-label="Тип операций по категориям">
@@ -166,13 +225,17 @@ export function renderReports(container, transactions, initial = {}) {
         period = action.slice(7);
         if (usagePanel) recordUsage('period_' + period);
       }
+      if (action.startsWith('focus-')) { expenseFocus = action.slice(6); categoryType = 'expense'; }
       if (action.startsWith('type-')) categoryType = action.slice(5);
       if (action === 'previous' || action === 'next') anchor = shiftPeriod(period, anchor, action === 'next' ? 1 : -1);
       render(action);
     });
     container.querySelector('.rp-report').addEventListener('change', event => {
       const { value, dataset } = event.target;
-      if (dataset.rp === 'comparison') {
+      if (dataset.rp === 'large-threshold') {
+        if (event.target.validity.valid && value) threshold = Number(value);
+        else event.target.value = threshold;
+      } else if (dataset.rp === 'comparison') {
         if (value === 'custom' && comparison !== 'custom') {
           customAnchor = shiftPeriod(period, anchor, -1);
           if (usagePanel) recordUsage('custom_compare');
@@ -189,12 +252,15 @@ export function renderReports(container, transactions, initial = {}) {
       render(dataset.rp);
     });
     if (focusAction) container.querySelector(`[data-rp="${focusAction}"]`)?.focus({ preventScroll: true });
-    initial.onChange?.({ period, anchor: new Date(anchor), previousAnchor: new Date(other), comparison, categoryType });
+    initial.onChange?.({ period, anchor: new Date(anchor), previousAnchor: new Date(other), comparison, categoryType, threshold, expenseFocus });
   }
 
   render();
-  return updatedTransactions => {
+  return (updatedTransactions, info = {}) => {
     transactions = updatedTransactions;
+    if (Object.hasOwn(info,'transferRows')) transferRows = info.transferRows;
+    if (Object.hasOwn(info,'familyTotals')) familyTotals = info.familyTotals === true;
+    if (Object.hasOwn(info,'transferFreshness')) transferFreshness = info.transferFreshness;
     updateAmounts();
   };
 }

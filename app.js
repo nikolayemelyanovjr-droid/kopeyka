@@ -2,7 +2,7 @@ import { dateKey, getTransactions, inRange, isCategoryStorageKey, periodTitle, r
 import { icon } from './icons.js';
 import { overviewPeriods as periods, renderOverview } from './overview.js';
 import { openTransaction, renderHistory } from './transactions.js';
-import { renderReports } from './reports.js';
+import { renderReports } from './reports.js?v=13';
 import { recordUsage } from './usage.js';
 import { mountSyncPanel } from './sync-panel.js';
 import { getSyncStatus } from './sync-cloud.js';
@@ -11,8 +11,8 @@ import { getAccountAuth, takeAccountNotice } from './account-auth.js';
 import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
 import { initAccountAvatar } from './account-avatar.js';
 import { renderAccount } from './account-panel.js';
-import { getFamilyState, getPersonalTransferRows, initFamilySync, sendTransfer } from './family-sync.js';
-import { renderFamily } from './family-panel.js';
+import { getFamilyState, getPersonalTransferFreshness, getPersonalTransferRows, initFamilySync, wakeFamilySync, sendTransfer } from './family-sync.js?v=13';
+import { renderFamily } from './family-panel.js?v=13';
 
 const main = document.querySelector('#main');
 const nav = document.querySelector('#primary-nav');
@@ -245,7 +245,7 @@ function render() {
   } else if (page === 'family') {
     renderFamily(main, {inviteCode, openAccount: openFamilyAccount, onInviteConsumed: consumeInvite});
   } else if (page === 'reports') {
-    updatePersonalReport = renderReports(main, state.transactions, { period: state.period, anchor: state.anchor });
+    updatePersonalReport = renderReports(main, state.transactions, { period: state.period, anchor: state.anchor, transferFreshness:getPersonalTransferFreshness() });
   } else if (page === 'operations') {
     const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
     renderHistory(main, list, edit, historyCategory);
@@ -282,6 +282,7 @@ function showPage() {
   if (page !== lastViewedPage && !requiresLogin()) {
     lastViewedPage = page;
     recordUsage('page_' + page);
+    if (page === 'family') wakeFamilySync();
   }
 }
 function handleRoute() {
@@ -307,7 +308,7 @@ window.addEventListener('kopeyka:family-changed', () => {
   const changed = signature !== transferSignature;
   transferSignature = signature;
   if (changed) state.transactions = visibleTransactions();
-  if (changed && page === 'reports' && updatePersonalReport && !requiresLogin()) updatePersonalReport(state.transactions);
+  if (page === 'reports' && updatePersonalReport && !requiresLogin()) updatePersonalReport(state.transactions, {transferFreshness:getPersonalTransferFreshness()});
   else if (page === 'family' || (changed && page !== 'account')) render();
 });
 window.addEventListener('kopeyka:sync-applied', () => {

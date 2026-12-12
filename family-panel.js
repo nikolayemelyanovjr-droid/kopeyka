@@ -1,11 +1,11 @@
 import { icon } from './icons.js';
 import { dateKey, money, periodTitle, rangeFor, shiftPeriod } from './finance.js';
 import { renderOverview } from './overview.js';
-import { renderReports } from './reports.js';
+import { renderReports } from './reports.js?v=13';
 import {
   createFamily, createFamilyInvite, getFamilyState, joinFamily, leaveFamily,
   removeFamilyMember, syncFamilyNow, updateFamilyProfile,
-} from './family-sync.js';
+} from './family-sync.js?v=13';
 
 const mounted = new WeakMap();
 const shareBase = 'https://nikolayemelyanovjr-droid.github.io/kopeyka/';
@@ -72,7 +72,7 @@ function financialRows(state) {
   for (const move of state.transfers) {
     for (const [type,ownerId,other] of [['expense',move.fromId,move.toId],['income',move.toId,move.fromId]]) {
       add({id: 'transfer:' + move.id + ':' + type, ownerId, type, amount: move.amount, date: move.date,
-        time: move.time || '', categoryName: 'Перевод семье', categoryIcon:'arrow-left-right', categoryColor:'#ae9bd8',
+        time: move.time || '', categoryName: type === 'income' ? 'Перевод от семьи' : 'Перевод семье', categoryIcon:'arrow-left-right', categoryColor:'#ae9bd8',
         note: (type === 'expense' ? 'Перевод для ' : 'Перевод от ') + (members.get(other) || 'участника семьи'), hidden:false, transfer:true});
     }
   }
@@ -83,6 +83,28 @@ function financialRows(state) {
   return rows.sort((a,b) => b.date.localeCompare(a.date) || (b.time || '').localeCompare(a.time || '') || b.id.localeCompare(a.id));
 }
 
+const checkedTime = new Intl.DateTimeFormat('ru-RU', { hour:'2-digit', minute:'2-digit' });
+const checkedDateTime = new Intl.DateTimeFormat('ru-RU', { day:'numeric', month:'long', hour:'2-digit', minute:'2-digit' });
+function checkedLabel(at) {
+  return dateKey(new Date(at)) === dateKey(new Date()) ? checkedTime.format(at) : checkedDateTime.format(at);
+}
+function transferHistory(state, memberId, period, anchor) {
+  const names = new Map(state.members.map(m => [m.id, m.name || 'Участник']));
+  const {start,end} = rangeFor(period,anchor), first = dateKey(start), last = dateKey(end);
+  const items = state.transfers.filter(x => x.date >= first && x.date <= last && (!memberId || x.fromId === memberId || x.toId === memberId))
+    .sort((a,b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+  const focal = memberId || state.uid;
+  return `<section class="fm-card fm-transfer-history" aria-label="История переводов">
+    <div class="fm-transfer-head"><div><h3>История переводов</h3><p>Один перевод — одна запись. Он не меняет общие доходы и расходы семьи.</p></div><b>${escaped(periodTitle(period,anchor))}</b></div>
+    ${items.length ? '<ul>'+items.map(x=>{
+      const from = names.get(x.fromId) || 'Бывший участник', to = names.get(x.toId) || 'Бывший участник';
+      const sent = x.fromId === focal, received = x.toId === focal;
+      const label = sent ? 'Перевод семье' : received ? 'Перевод от семьи' : 'Перевод между участниками';
+      return `<li><span class="fm-glyph">${icon('arrow-left-right',18)}</span><div><strong>${label}</strong><small>${escaped(from)} → ${escaped(to)} · ${escaped(x.date.split('-').reverse().join('.'))}</small></div>
+        <b>${sent?'−':received?'+':''}${escaped(money(x.amount))}</b></li>`;
+    }).join('')+'</ul>' : '<p class="fm-transfer-empty">За этот период переводов нет.</p>'}
+  </section>`;
+}
 function groupShell() {
   return `<section class="fm-card fm-group"><div class="fm-group-title"><span class="fm-glyph">${icon('house',22)}</span><div><h2 data-group></h2><p data-description hidden></p><p data-member-count></p></div></div>
     <details class="fm-manage"><summary>Настройки семьи</summary>
@@ -101,11 +123,12 @@ function groupShell() {
       <div data-confirm></div></details></section>
     <div class="fm-navigation">
       <div class="fm-tabs fm-finance-tabs" role="group" aria-label="Раздел семейных финансов">
-        ${btn('tab-overview','Обзор')}${btn('tab-reports','Отчёты')}
+        ${btn('tab-overview','Обзор')}${btn('tab-reports','Отчёты')}${btn('tab-transfers','Переводы')}
       </div>
       <label class="fm-view">Чьи финансы<select name="member" aria-label="Чьи финансы"></select></label>
     </div>
     <div class="fm-overview-bar">
+      <label class="fm-transfer-period" hidden>Период<select name="transfer-period" aria-label="Период истории переводов"><option value="day">День</option><option value="week">Неделя</option><option value="month">Месяц</option><option value="year">Год</option></select></label>
       <div class="fm-date-nav"><button type="button" data-fm="prev" aria-label="Предыдущий период">${icon('chevron-left',18)}</button>
         <label><span data-period-name></span><input type="date" name="date" aria-label="Выбрать дату обзора"></label>
         <button type="button" data-fm="next" aria-label="Следующий период">${icon('chevron-right',18)}</button></div>
@@ -136,7 +159,7 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
   prev?.dispose();
   const root = document.createElement('div');
   root.className = 'fm-panel';
-  root.innerHTML = '<div class="fm-status"><span data-network></span><button type="button" data-fm="refresh">Обновить</button></div><p class="fm-notice" role="status" aria-live="polite"></p><div class="fm-content"></div>';
+  root.innerHTML = '<div class="fm-status"><div><span data-network></span><small data-fm-freshness role="status"></small></div><button type="button" data-fm="refresh">Обновить</button></div><p class="fm-notice" role="status" aria-live="polite"></p><div class="fm-content"></div>';
   container.replaceChildren(root);
   const content = root.querySelector('.fm-content');
   let initialInvite = String(inviteCode || '').trim();
@@ -215,10 +238,10 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
   function drawContributions() {
     const host = content.querySelector('.fm-contributions');
     if (!host || !stateSnapshot) return;
-    const signature = [dataVersion,memberId,period,dateKey(anchor)].join('|');
+    const signature = [dataVersion,memberId,period,dateKey(anchor),tab].join('|');
     if (contributionKey === signature) return;
     contributionKey = signature;
-    if (memberId) { host.replaceChildren(); return; }
+    if (memberId || tab === 'transfers') { host.replaceChildren(); return; }
     const {start,end} = rangeFor(period,anchor);
     const first = dateKey(start), last = dateKey(end);
     const selected = rows.filter(row => !row.transfer && row.date >= first && row.date <= last);
@@ -248,7 +271,12 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     for (const button of content.querySelectorAll('.fm-finance-tabs button')) {
       button.setAttribute('aria-pressed',String(button.dataset.fm === 'tab-'+tab));
     }
-    content.querySelector('.fm-overview-bar').hidden = tab !== 'overview';
+    content.querySelector('.fm-overview-bar').hidden = tab === 'reports';
+    const selector = content.querySelector('[name=transfer-period]');
+    selector.parentElement.hidden = tab !== 'transfers';
+    selector.value = period;
+    const filterLabel = memberFilter.closest('label');
+    filterLabel.firstChild.textContent = tab === 'transfers' ? 'Участник перевода' : 'Чьи финансы';
     content.querySelector('[data-period-name]').textContent = periodTitle(period,anchor);
     const input=content.querySelector('[name=date]');
     if (document.activeElement !== input) input.value = dateKey(anchor);
@@ -271,24 +299,27 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     if (viewKey !== renderedView) {
       renderedView = viewKey;
       const transactions = rows.filter(row => memberId ? row.ownerId === memberId : !row.transfer);
-      if (tab === 'overview') {
+      if (tab === 'transfers') host.innerHTML = transferHistory(state, memberId, period, anchor);
+      else if (tab === 'overview') {
         renderOverview(host, {transactions,balanceTransactions:memberId ? transactions : rows,period,anchor,family:true,
           onPeriodChange(next) { period = next; refresh(); },
           onReports() { showTab('reports'); content.querySelector('[data-fm=tab-reports]').focus({preventScroll:true}); },
         });
-      } else if (reportUpdate) reportUpdate(transactions);
+      } else if (reportUpdate) reportUpdate(transactions, { transferRows: rows.filter(row => row.transfer && (memberId ? row.ownerId === memberId : row.id.startsWith('transfer:'))), familyTotals: !memberId });
       else {
         reportUpdate = renderReports(host,transactions,{
           ...reportOptions,period,anchor,showUsage:false,categoryFor:row=>row.familyCategory,
+          transferRows:rows.filter(row => row.transfer && (memberId ? row.ownerId === memberId : row.id.startsWith('transfer:'))),familyTotals:!memberId,
           onChange(next) {
             period = next.period;
             anchor = next.anchor;
-            reportOptions = {comparison:next.comparison, previousAnchor:next.previousAnchor, categoryType:next.categoryType};
+            reportOptions = {comparison:next.comparison, previousAnchor:next.previousAnchor, categoryType:next.categoryType,threshold:next.threshold,expenseFocus:next.expenseFocus};
             drawContributions();
           },
         });
       }
     }
+    content.querySelector('.fm-report-note').hidden = tab === 'transfers';
     content.querySelector('.fm-report-note').textContent = memberId
       ? 'Переводы участника учтены в его доходах и расходах.'
       : 'Переводы между участниками исключены из семейных доходов и расходов.';
@@ -326,10 +357,17 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     } else if (!initialInvite) content.querySelector('.fm-incoming')?.remove();
     const status=root.querySelector('.fm-status');
     status.hidden = !state.uid;
-    status.querySelector('[data-network]').textContent = state.error || ({
-      syncing:'Обновляем семейные данные…',offline:'Без сети · показаны сохранённые данные',error:'Не удалось загрузить семейные данные',
-      pending:'Ожидает синхронизации',ok:'Семейные данные обновлены',
-    }[state.phase] || 'Семейные данные');
+    const network = status.querySelector('[data-network]');
+    const freshness = status.querySelector('[data-fm-freshness]');
+    network.textContent = state.error || ({
+      syncing:'Обновляем семейные данные…',offline:'Без сети',error:'Не удалось загрузить семейные данные',
+      pending:'Ожидает синхронизации',ok:'Семейные данные обновляются автоматически',
+    }[state.phase] || 'Проверяем семейные данные…');
+    const fresh = state.phase === 'ok';
+    const label = state.lastVerifiedAt ? (fresh ? 'Обновлено: ' : 'Показаны данные на ') + checkedLabel(state.lastVerifiedAt)
+      : state.group ? 'Сохранённые данные · время последней проверки неизвестно' : '';
+    if (freshness.textContent !== label) freshness.textContent = label;
+    status.dataset.familyPhase = state.phase;
     status.querySelector('button').disabled = busy || state.phase === 'syncing';
     if (state.group && state.uid) drawGroup(state);
   }
@@ -410,6 +448,7 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     if (action === 'login') { if(openAccount)openAccount(); else location.hash='account'; return; }
     if (action === 'decline') { initialInvite=''; enrolMode='create'; key=''; onInviteConsumed?.(); refresh(); tell('Приглашение отклонено.'); return; }
     if (action === 'guest-copy') { copy(content.querySelector('[name=guest-code]')); return; }
+    if (action === 'tab-transfers') { showTab('transfers'); return; }
     if (action === 'refresh') { run(syncFamilyNow,'Семейные данные обновлены.'); return; }
     if (action === 'create-mode' || action === 'join-mode') {
       enrolMode=action === 'join-mode' ? 'join':'create'; refresh(); return;
@@ -452,6 +491,9 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     }
   });
   root.addEventListener('change', event => {
+    if (event.target.name === 'transfer-period' && ['day','week','month','year'].includes(event.target.value)) {
+      period = event.target.value; refresh(); return;
+    }
     const input=event.target;
     if (input.matches('.fm-view [name=member]')) memberId=input.value;
     else if (input.matches('.fm-date-nav [name=date]') && input.value && input.validity.valid) anchor=new Date(input.value+'T12:00:00');

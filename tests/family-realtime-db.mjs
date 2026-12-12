@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+const db = new PGlite();
+const a='00000000-0000-0000-0000-000000000001', b='00000000-0000-0000-0000-000000000002', c='00000000-0000-0000-0000-000000000003', f='00000000-0000-0000-0000-000000000011';
+await db.exec(`create role anon; create role authenticated; create schema auth;
+create table auth.users(id uuid primary key,is_anonymous bool default false);
+create function auth.uid() returns uuid language sql stable as $fn$ select nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $fn$;
+grant usage on schema auth to authenticated;`);
+for (const file of ['family-schema.sql','family-profile.sql','family-realtime.sql','family-realtime.sql']) {
+  await db.exec(await readFile(new URL('../' + file, import.meta.url), 'utf8'));
+}
+await db.exec(`insert into auth.users(id) values ('${a}'), ('${b}'), ('${c}');
+insert into kopeyka_family.families(id,owner_id) values ('${f}','${a}');
+insert into kopeyka_family.members(uid,family_id,wrapped_key) values ('${a}','${f}','{}'), ('${b}','${f}','{}');`);
+const own = async id => { await db.exec(`set role authenticated; set request.jwt.claim.sub='${id}'`); const r = await db.query('select owner,touched_at from account_family_notices'); await db.exec('reset role'); return r.rows; };
+const before = await own(a); assert.equal(before[0].owner,a); assert.equal(before.length,1);
+assert.equal((await own(b))[0].owner,b); assert.deepEqual(await own(c),[]);
+await new Promise(r=>setTimeout(r,15));
+await db.exec(`update kopeyka_family.families set rev=rev+1 where id='${f}'`);
+const after = await own(a); assert(after[0].touched_at>before[0].touched_at);
+const bBefore = (await own(b))[0].touched_at;
+await new Promise(r=>setTimeout(r,15));
+await db.exec(`delete from kopeyka_family.members where uid='${b}'`);
+assert((await own(b))[0].touched_at>bBefore);
+await db.exec('set role anon');
+await assert.rejects(db.query('select * from account_family_notices'), /permission denied/);
+await db.exec('reset role');
+await db.exec(`delete from auth.users where id='${a}'`);
+const pub = await db.query("select schemaname,tablename from pg_publication_tables where pubname='supabase_realtime'");
+assert.deepEqual(pub.rows,[{schemaname:'public',tablename:'account_family_notices'}]);
+await db.close();
+console.log('PASS: migration reapply, private RLS, family update, removal, account deletion, publication minimization');

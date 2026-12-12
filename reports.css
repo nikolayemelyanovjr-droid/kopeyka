@@ -149,3 +149,11 @@
   .rp-usage-toggle { margin: 0; }
   .rp-usage { padding: 15px; margin-bottom: 12px; }
 }
+
+.rp-week .rp-category-heading{flex-wrap:wrap}.rp-week .rp-category-heading label{display:flex;align-items:center;gap:6px;font-size:.85rem;flex-wrap:wrap}
+.rp-week input{width:7.3ch;min-width:76px;padding:5px;border:1px solid #ded5e9;border-radius:7px;color:inherit;font:inherit}
+.rp-week p{color:var(--muted,#5e5570);font-size:.86rem;margin:6px 0 10px}
+.rp-week-line{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,.82fr) minmax(0,.82fr);gap:8px;align-items:baseline;padding:8px 0;border-bottom:1px solid #ece6f3;font-variant-numeric:tabular-nums}
+.rp-week-line>:not(:first-child){text-align:right;overflow-wrap:anywhere}.rp-week-label{font-size:.78rem;color:var(--muted,#5e5570)}
+.rp-week .rp-segment{margin-top:5px}
+@media(max-width:420px){.rp-week-line{font-size:.82rem;gap:5px}.rp-week-label{font-size:.7rem}}

@@ -4,6 +4,7 @@ import { activeAccountId, isCurrentWalletScope, walletStorage, logicalStorageKey
 import { getAccountName } from './account-sync.js';
 import { captureLedger, validateLedger, mergeLedgers } from './sync-ledger.js';
 import { getCategoryById, isFamilyTransfer } from './finance.js';
+import { createFamilyRealtime } from './family-realtime.js?v=13';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -11,16 +12,22 @@ const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4})
 const revOK = value => Number.isSafeInteger(value) && value >= 0;
 const corrupt = () => new Error('Не удалось проверить защищённые данные семьи.');
 const switched = () => new Error('Аккаунт изменился. Откройте приложение заново.');
-const offline = () => new Error('Нет связи с семейным бюджетом. Проверьте подключение.');
+const offline = () => new Error('Устройство не в сети. Семейный бюджет обновится после подключения.');
+const unreachable = timedOut => new Error(timedOut
+  ? 'Сервис семейного бюджета не ответил вовремя. Приложение повторит проверку.'
+  : 'Не удалось получить ответ от сервиса семейного бюджета. Приложение повторит проверку.');
 const empty = () => ({ group: null, members: [], transactions: [], transfers: [], archivedTransfers: [] });
+const readMethods = new Set(['family_head', 'family_state', 'family_transfers', 'family_member_transfers']);
 const signal = 'kopeyka.family.cache-generation.v1';
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const moneyLimit = 99999999999900;
 const validDay = date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date.slice(0, 4) !== '0000' && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
 const events = () => window.dispatchEvent(new Event('kopeyka:family-changed'));
 let view = empty(), personal = [], phase = 'idle', errorText = '', head = null;
+let lastVerifiedAt = 0, lastReceiptsAt = 0;
 let ownProjection = null, previewTimer;
-let ready = false, bound = null, force = true, dirty = true, timer, tail = Promise.resolve(), refresh = null;
+let ready = false, bound = null, force = true, dirty = true, timer, due = Infinity, tail = Promise.resolve(), refresh = null;
+let refreshAgain = false;
 
 function account() {
   if (!activeAccountId || !isCurrentWalletScope()) return null;
@@ -141,16 +148,17 @@ function parseCode(input) {
 async function rpc(ctx, name, args = {}) {
   const service = new URL(SUPABASE_URL);
   if (service.protocol !== 'https:' || service.username || service.password || service.origin + '/' !== service.href || !SUPABASE_KEY) throw new Error('Сервис аккаунтов ещё не настроен.');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    guard(ctx); if (!navigator.onLine) throw offline();
-    const session = await ensureAccountSession(attempt === 1); guard(ctx);
+  let renewed = false, refreshAuth = false, networkRetry = false;
+  for (;;) {
+    guard(ctx); if (navigator.onLine === false) throw offline();
+    const session = await ensureAccountSession(refreshAuth); refreshAuth = false; guard(ctx);
     if (session?.uid !== ctx.uid || !session.accessToken) throw switched();
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20000);
     try {
       const response = await fetch(service.origin + '/rest/v1/rpc/' + name, { method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store', signal: controller.signal,
         headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + session.accessToken, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(args) });
       guard(ctx);
-      if (response.status === 401 && !attempt) continue;
+      if (response.status === 401 && !renewed) { renewed = true; refreshAuth = true; continue; }
       if (!response.ok) {
         if (response.status === 401) throw new Error('Сессия истекла. Войдите в аккаунт ещё раз.');
         if (name === 'family_update_profile' && response.status === 403) throw forbidden();
@@ -160,7 +168,16 @@ async function rpc(ctx, name, args = {}) {
       }
       const result = await response.json(); guard(ctx); return result;
     } catch (e) {
-      guard(ctx); if (e instanceof TypeError || e.name === 'AbortError') throw offline(); throw e;
+      guard(ctx);
+      if (e instanceof TypeError || e.name === 'AbortError') {
+        if (readMethods.has(name) && !networkRetry && navigator.onLine !== false) {
+          networkRetry = true;
+          await new Promise(resolve => setTimeout(resolve, 350));
+          continue;
+        }
+        throw navigator.onLine === false ? offline() : unreachable(e.name === 'AbortError');
+      }
+      throw e;
     } finally { clearTimeout(timeout); }
   }
 }
@@ -250,7 +267,11 @@ function clone(x) { return JSON.parse(JSON.stringify(x)); }
 export function getFamilyState() {
   const ctx = account();
   const accessible = ctx && bound === ctx.code;
-  return { uid: ctx?.uid || null, phase: accessible ? phase : 'idle', error: accessible ? errorText : '', ...clone(accessible ? view : empty()) };
+  return { uid: ctx?.uid || null, phase: accessible ? phase : 'idle', error: accessible ? errorText : '',
+    lastVerifiedAt: accessible ? lastVerifiedAt : 0, ...clone(accessible ? view : empty()) };
+}
+export function getPersonalTransferFreshness() {
+  const ctx = account(); return ctx && bound === ctx.code ? { verifiedAt: lastReceiptsAt } : null;
 }
 export function getPersonalTransferRows() {
   const ctx = account(); if (!ctx || bound !== ctx.code) return [];
@@ -296,7 +317,7 @@ async function cache(ctx, value, generation, slot = ctx.uid) {
 const generation = () => walletStorage.getItem(signal);
 async function invalidate(ctx) {
   guard(ctx);
-  head = null; ownProjection = null; lastCached = ''; updateView(empty(), personal);
+  head = null; ownProjection = null; lastCached = ''; lastVerifiedAt = 0; updateView(empty(), personal);
   try { walletStorage.setItem(signal, crypto.randomUUID()); } catch { /* IndexedDB is independent of the web storage quota. */ }
   const gen = generation();
   // Even if connectivity disappears immediately after a confirmed leave, keep
@@ -327,12 +348,15 @@ async function hydrate(ctx) {
   }
   guard(ctx); if (generation() !== gen) return;
   ownProjection = data.ownProjection ? projectionLedger(validateLedger(data.ownProjection)) : null;
+  const verifiedAt = value => Number.isSafeInteger(value) && value > 0 && value <= Date.now() ? value : 0;
+  lastVerifiedAt = verifiedAt(data.verifiedAt);
+  lastReceiptsAt = verifiedAt(data.receiptsAt);
   updateView(data.view, checkMoves(data.personal, ctx.uid));
   previewLocal();
   // Always verify membership and your own ledger again once the network is back.
 }
 let lastCached = '';
-async function save(ctx, next, ownMoves, h, gen, ownLedger = null) {
+async function save(ctx, next, ownMoves, h, gen, ownLedger = null, verified = false) {
   guard(ctx);
   if (generation() !== gen) { force = true; throw new Error('Состав семьи изменился. Обновите бюджет.'); }
   ownProjection = ownLedger;
@@ -350,7 +374,7 @@ async function save(ctx, next, ownMoves, h, gen, ownLedger = null) {
   } else if (!group) await cache(ctx, null, gen, ctx.uid + '/profile');
   const serialized = JSON.stringify(data);
   if (serialized !== lastCached) {
-    const box = await seal(await ownKey(ctx), 'cache:' + ctx.uid, data); guard(ctx);
+    const box = await seal(await ownKey(ctx), 'cache:' + ctx.uid, { ...data, verifiedAt: verified ? Date.now() : lastVerifiedAt, receiptsAt: lastReceiptsAt }); guard(ctx);
     await cache(ctx, { gid: h?.family_id || null, rev: h?.rev || 0, generation: gen, box }, gen);
     guard(ctx); lastCached = serialized;
   }
@@ -376,13 +400,14 @@ async function exchange(ctx, full) {
   try { h = checkHead(await rpc(ctx, 'family_head')); }
   catch (error) { guard(ctx); headError = error; }
   guard(ctx);
-  if (!headError && !full && !dirty && same(head, h)) return;
+  if (!headError && h && !full && !dirty && same(head, h)) return;
 
   // A transfer is already committed by the sender. The recipient's own
   // receipts must not depend on fetching or publishing a family projection.
   const receiptGeneration = generation();
   const ownMoves = await readMoves(ctx); guard(ctx);
   if (generation() !== receiptGeneration) throw new Error('Состав семьи изменился. Обновите бюджет.');
+  lastReceiptsAt = Date.now();
   if (!same(ownMoves, personal)) {
     try { await save(ctx, view, ownMoves, head, receiptGeneration, ownProjection); }
     catch (error) {
@@ -395,14 +420,14 @@ async function exchange(ctx, full) {
   if (view.group && view.group.id !== h?.family_id) await invalidate(ctx);
   let gen = generation();
   if (!h) {
-    await save(ctx, empty(), ownMoves, null, gen); return;
+    await save(ctx, empty(), ownMoves, null, gen, null, true); return;
   }
   for (let attempt = 0; attempt < 5; attempt++) {
     const raw = await rpc(ctx, 'family_state');
     if (!raw) {
       if (view.group) await invalidate(ctx);
       gen = generation();
-      await save(ctx, empty(), ownMoves, null, gen); return;
+      await save(ctx, empty(), ownMoves, null, gen, null, true); return;
     }
     const ids = checkFamily(raw, ctx.uid), gid = raw.family_id;
     if (view.group && (view.group.id !== gid || view.members.some(m => !ids.has(m.id)))) { await invalidate(ctx); gen = generation(); }
@@ -443,7 +468,7 @@ async function exchange(ctx, full) {
       verifiedHead.rev++; schedule(350);
     }
     const group = { id: gid, ownerId: raw.owner_id, creatorId: raw.creator_id || null, ...profile };
-    await save(ctx, format(group, members, groupMoves), ownMoves, verifiedHead, gen, ledger);
+    await save(ctx, format(group, members, groupMoves), ownMoves, verifiedHead, gen, ledger, true);
     // A transfer can commit after we read receipts but before family_state.
     // Never use that later revision to skip our next personal probe.
     if (receiptsMayHaveChanged) { head = null; schedule(350); }
@@ -467,7 +492,7 @@ let localEpoch = 0;
 function session() {
   const current = account();
   if (bound !== (current?.code || null)) {
-    bound = current?.code || null; ownProjection = null; dirty = force = true; head = null; lastCached = ''; localEpoch++;
+    bound = current?.code || null; ownProjection = null; dirty = force = true; head = null; lastCached = ''; lastVerifiedAt = lastReceiptsAt = 0; localEpoch++;
     updateView(empty(), []); setStatus('idle');
     if (current) queue(() => hydrate(current)).catch(() => {});
   }
@@ -477,10 +502,15 @@ async function synchronize(ctx, full) {
   try {
     await exchange(ctx, full); guard(ctx);
     if (epoch === localEpoch) { dirty = false; force = false; } else schedule(120);
-    setStatus('ok'); return getFamilyState();
+    lastVerifiedAt = Date.now();
+    // Same head still confirms the last receipts when the group cache is current.
+    lastReceiptsAt = lastVerifiedAt;
+    if (phase === 'ok' && !errorText) events();
+    else setStatus('ok');
+    return getFamilyState();
   } catch (e) {
     guard(ctx); force = true;
-    setStatus(navigator.onLine && e.message !== offline().message ? 'error' : 'offline', e.message);
+    setStatus(navigator.onLine === false ? 'offline' : 'error', e.message);
     throw e;
   }
 }
@@ -488,17 +518,36 @@ export function syncFamilyNow() {
   session(); let ctx;
   try { ctx = context(); } catch (e) { return Promise.reject(e); }
   force = true;
+  if (!view.group && !lastVerifiedAt && navigator.onLine !== false) setStatus('syncing');
   // An in-flight probe may have read the family before the user tapped Refresh.
   return refresh ? queue(() => synchronize(ctx, true)) : requestRefresh(ctx);
 }
 function requestRefresh(ctx) {
-  if (!refresh) refresh = queue(() => synchronize(ctx, force)).finally(() => { refresh = null; });
+  if (refresh) { refreshAgain = true; return refresh; }
+  refresh = queue(() => synchronize(ctx, force)).finally(() => {
+    refresh = null;
+    if (refreshAgain) { refreshAgain = false; schedule(50); }
+  });
   return refresh;
 }
+function canRefresh() { return ready && !document.hidden && navigator.onLine !== false; }
 function schedule(delay = 200) {
-  if (!ready || !account() || document.hidden || !navigator.onLine) return;
-  clearTimeout(timer);
-  timer = setTimeout(() => { const ctx = account(); if (ctx) requestRefresh(ctx).catch(() => {}); }, delay);
+  if (!canRefresh() || !account()) return;
+  const when = Date.now() + delay;
+  if (due <= when) return;
+  clearTimeout(timer); due = when;
+  timer = setTimeout(() => {
+    due = Infinity; const ctx = account();
+    if (ctx && canRefresh()) requestRefresh(ctx).catch(() => {});
+  }, delay);
+}
+const realtime = createFamilyRealtime({
+  serviceUrl: SUPABASE_URL, apiKey: SUPABASE_KEY, session: account,
+  enabled: canRefresh, onChange: () => schedule(30)
+});
+export function wakeFamilySync() {
+  if (!ready) return;
+  session(); realtime.start(); schedule(20);
 }
 function action(fn) {
   session(); let ctx;
@@ -620,17 +669,18 @@ export function initFamilySync() {
     previewTimer = setTimeout(() => { try { previewLocal(); } catch { /* The next verified exchange reports validation errors. */ } }, 80);
   };
   for (const name of ['finance-changed','sync-applied','categories-changed']) window.addEventListener('kopeyka:' + name, change);
-  window.addEventListener('kopeyka:account-auth-changed', () => { session(); schedule(); });
+  window.addEventListener('kopeyka:account-auth-changed', wakeFamilySync);
   window.addEventListener('storage', e => {
-    if (e.key === accountSelectionKey || e.key === null) { session(); schedule(); return; }
+    if (e.key === accountSelectionKey || e.key === null) { wakeFamilySync(); return; }
     const key = logicalStorageKey(e.key);
-    if (key === signal) { force = true; head = null; ownProjection = null; lastCached = ''; updateView(empty(), personal); schedule(80); }
+    if (key === signal) { force = true; head = null; ownProjection = null; lastCached = ''; lastVerifiedAt = 0; updateView(empty(), personal); schedule(80); }
     else if (key?.startsWith('kopeyka.sync.ledger.') || key === 'kopeyka.transactions.v1') change();
   });
-  window.addEventListener('offline', () => { if (account()) setStatus('offline', 'Нет подключения к сети.'); });
-  for (const event of ['online','focus','pageshow']) window.addEventListener(event, () => schedule(100));
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(100); });
-  setInterval(() => schedule(40), 20000);
-  if (account() && !navigator.onLine) setStatus('offline', 'Нет подключения к сети.');
-  schedule(70);
+  window.addEventListener('offline', () => { realtime.stop(); if (account()) setStatus('offline', 'Нет подключения к сети.'); });
+  for (const event of ['online','focus','pageshow','kopeyka:android-resume']) window.addEventListener(event, wakeFamilySync);
+  window.addEventListener('pagehide', realtime.stop);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeFamilySync(); else realtime.stop(); });
+  setInterval(() => { realtime.start(); schedule(40); }, 20000);
+  if (account() && navigator.onLine === false) setStatus('offline', 'Нет подключения к сети.');
+  wakeFamilySync();
 }
