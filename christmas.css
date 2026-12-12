@@ -4,23 +4,25 @@
 .christmas-hat { display:block; position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; }
 .christmas-garland { width:min(450px, 52%); height:47px; margin:-27px 0 7px auto; pointer-events:none; user-select:none; }
 .christmas-garland svg { display:block; width:100%; height:100%; overflow:visible; }
-.christmas-snow { pointer-events:none; position:fixed; z-index:0; inset:0 0 0 var(--rail); overflow:hidden; opacity:.72; }
+.christmas-snow { pointer-events:none; position:fixed; z-index:0; inset:0 0 0 var(--rail); overflow:hidden; opacity:.65; }
 .workspace-shell { position:relative; }
-.christmas-snow i { position:absolute; inset:0 auto auto var(--x); width:var(--s); height:var(--s); border-radius:50%;
-  background:#fff; box-shadow:0 0 0 1px #b3a5ce52,0 1px 3px #a294bb23; animation:kopeyka-snow var(--t) var(--offset) linear infinite; }
-.christmas-snow i:nth-child(3n) { border-radius:1px; rotate:45deg; background:#e4ddf3; }
+.christmas-snow-symbol { position:absolute; }
+.christmas-flake { position:absolute; inset:0 auto auto var(--x); width:var(--s); height:var(--s);
+  color:#8270ad; animation:kopeyka-snow var(--t) var(--offset) linear infinite; }
+.christmas-flake:nth-child(3n) { color:#718eb2; }
+.christmas-flake:nth-child(5n) { color:#9482b9; }
 @keyframes kopeyka-snow {
-  0% { transform:translate3d(0,-12px,0); opacity:0; }
-  12%,85% { opacity:1; }
-  100% { transform:translate3d(var(--drift),calc(100vh + 14px),0); opacity:0; }
+  0% { transform:translate3d(0,-24px,0) rotate(-15deg); opacity:0; }
+  8%,91% { opacity:.9; }
+  100% { transform:translate3d(var(--drift),calc(100vh + 24px),0) rotate(65deg); opacity:0; }
 }
-.christmas-paused .christmas-snow i { animation-play-state:paused; }
+.christmas-paused .christmas-flake { animation-play-state:paused; }
 html.christmas-off :is(.christmas-hat,.christmas-garland,.christmas-snow) { display:none; }
 .footer-actions .christmas-toggle { display:inline-flex; align-items:center; gap:5px; min-height:32px; padding:2px 6px; border-radius:6px; white-space:nowrap; }
 .christmas-toggle small { color:#64517d; background:#ebe5f5; font-size:inherit; border-radius:4px; padding:1px 4px; }
 @media (max-width:760px) {
   .christmas-garland { height:32px; width:min(310px, 83%); margin:-15px auto 4px; }
-  .christmas-snow i:nth-child(2n) { display:none; }
+  .christmas-flake:nth-child(n+23) { display:none; }
   .footer-actions .christmas-toggle { min-height:26px; }
 }
 @media (prefers-reduced-motion: reduce) { .christmas-snow { display:none; } }
