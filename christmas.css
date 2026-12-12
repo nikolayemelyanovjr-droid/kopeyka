@@ -4,21 +4,18 @@
 .christmas-hat { display:block; position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; }
 .christmas-garland { width:min(450px, 52%); height:47px; margin:-27px 0 7px auto; pointer-events:none; user-select:none; }
 .christmas-garland svg { display:block; width:100%; height:100%; overflow:visible; }
-.christmas-snow { pointer-events:none; position:fixed; z-index:0; inset:0 0 0 var(--rail); overflow:hidden; opacity:.94; }
+.christmas-snow { pointer-events:none; position:fixed; z-index:9; inset:0; overflow:hidden; opacity:.53; --christmas-viewport:100vh; }
+@supports (height:100dvh) { .christmas-snow { --christmas-viewport:100dvh; } }
 .workspace-shell { position:relative; }
 .christmas-snow-symbol { position:absolute; }
-.christmas-frost { position:absolute; width:15px; height:15px; color:#2d8dcc; opacity:.86; }
-.frost-a { left:3%; top:34px; transform:rotate(12deg); }
-.frost-b { left:44%; top:77px; width:12px; height:12px; transform:rotate(-13deg); }
-.frost-c { right:2%; top:133px; transform:rotate(20deg); }
 .christmas-flake { position:absolute; inset:0 auto auto var(--x); width:var(--s); height:var(--s);
-  color:#2186c7; animation:kopeyka-snow var(--t) var(--offset) linear infinite; }
+  color:#197dbb; animation:kopeyka-snow var(--t) var(--offset) linear infinite; }
 .christmas-flake:nth-child(3n) { color:#248ecb; }
-.christmas-flake:nth-child(5n) { color:#479bd0; }
+.christmas-flake:nth-child(5n) { color:#489cd2; }
 @keyframes kopeyka-snow {
-  0% { transform:translate3d(0,-24px,0) rotate(-15deg); opacity:0; }
-  8%,91% { opacity:.95; }
-  100% { transform:translate3d(var(--drift),calc(100vh + 24px),0) rotate(65deg); opacity:0; }
+  0% { transform:translate3d(0,-26px,0) rotate(-15deg); opacity:0; }
+  5%,94% { opacity:.95; }
+  100% { transform:translate3d(var(--drift),calc(var(--christmas-viewport) + 27px),0) rotate(60deg); opacity:0; }
 }
 .christmas-paused .christmas-flake { animation-play-state:paused; }
 html.christmas-off :is(.christmas-hat,.christmas-garland,.christmas-snow) { display:none; }
@@ -26,10 +23,11 @@ html.christmas-off :is(.christmas-hat,.christmas-garland,.christmas-snow) { disp
 .christmas-toggle small { color:#64517d; background:#ebe5f5; font-size:inherit; border-radius:4px; padding:1px 4px; }
 @media (max-width:760px) {
   .christmas-garland { height:32px; width:min(310px, 83%); margin:-15px auto 4px; }
-  .christmas-flake:nth-child(n+26) { display:none; }
-  .frost-a { left:5%; top:62px; }
-  .frost-b { left:49%; top:89px; }
-  .frost-c { right:3%; top:101px; }
+  .christmas-flake:nth-child(n+32) { display:none; }
   .footer-actions .christmas-toggle { min-height:26px; }
 }
-@media (prefers-reduced-motion: reduce) { .christmas-flake { display:none; } }
+@media (prefers-reduced-motion: reduce) {
+  .christmas-snow { opacity:.36; }
+  .christmas-flake { top:var(--y); transform:none; }
+  .christmas-flake:nth-child(2n) { display:none; }
+}
