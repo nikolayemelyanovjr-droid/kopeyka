@@ -22,6 +22,7 @@ const shell = [
   'account-panel.js',
   'account.css',
   'family-sync.js',
+  'family-realtime.js',
   'family-panel.js',
   'family.css',
   'icons.js',

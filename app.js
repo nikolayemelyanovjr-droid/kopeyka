@@ -11,7 +11,7 @@ import { getAccountAuth, takeAccountNotice } from './account-auth.js';
 import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
 import { initAccountAvatar } from './account-avatar.js';
 import { renderAccount } from './account-panel.js';
-import { getFamilyState, getPersonalTransferRows, initFamilySync, sendTransfer } from './family-sync.js';
+import { getFamilyState, getPersonalTransferRows, initFamilySync, wakeFamilySync, sendTransfer } from './family-sync.js';
 import { renderFamily } from './family-panel.js';
 
 const main = document.querySelector('#main');
@@ -282,6 +282,7 @@ function showPage() {
   if (page !== lastViewedPage && !requiresLogin()) {
     lastViewedPage = page;
     recordUsage('page_' + page);
+    if (page === 'family') wakeFamilySync();
   }
 }
 function handleRoute() {
