@@ -1,7 +1,7 @@
 /* A seasonal layer only. It never receives pointer or keyboard input. */
 .brand > .brand-mark { display:inline-grid; flex:none; position:relative; isolation:isolate; line-height:0; }
 .brand-mark > img { display:block; }
-.christmas-hat { display:block; width:clamp(29px, 4vw, 36px); height:auto; position:absolute; inset:-12px auto auto -5px; pointer-events:none; }
+.christmas-hat { display:block; position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; }
 .christmas-garland { width:min(450px, 52%); height:47px; margin:-27px 0 7px auto; pointer-events:none; user-select:none; }
 .christmas-garland svg { display:block; width:100%; height:100%; overflow:visible; }
 .christmas-snow { pointer-events:none; position:fixed; z-index:0; inset:0 0 0 var(--rail); overflow:hidden; opacity:.72; }
@@ -19,7 +19,6 @@ html.christmas-off :is(.christmas-hat,.christmas-garland,.christmas-snow) { disp
 .footer-actions .christmas-toggle { display:inline-flex; align-items:center; gap:5px; min-height:32px; padding:2px 6px; border-radius:6px; white-space:nowrap; }
 .christmas-toggle small { color:#64517d; background:#ebe5f5; font-size:inherit; border-radius:4px; padding:1px 4px; }
 @media (max-width:760px) {
-  .christmas-hat { inset:-9px auto auto -3px; }
   .christmas-garland { height:32px; width:min(310px, 83%); margin:-15px auto 4px; }
   .christmas-snow i:nth-child(2n) { display:none; }
   .footer-actions .christmas-toggle { min-height:26px; }
