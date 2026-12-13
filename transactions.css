@@ -152,16 +152,24 @@
 .tx-transfer-info dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .tx-label { font-size: 13px; line-height: 1.35; font-weight: 550; color: #505062; }
 .tx-amount-box {
-  display: flex; align-items: baseline; justify-content: center; gap: 6px; padding: 17px 14px 19px;
+  position: relative; display: flex; align-items: baseline; justify-content: center; gap: 6px; padding: 17px 14px 19px;
   border: 1px solid #e7e3f0; border-radius: 16px; background: #faf9fd; cursor: text;
 }
 .tx-amount-box:focus-within { outline: 2px solid #b8a4ef; outline-offset: -1px; }
+.amounts-hidden .tx-amount-box { padding-inline: 52px; container-type: inline-size; align-items: center; min-height: 70px; }
+.tx-amount-box .amount-eye { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); }
 .tx-dialog .tx-amount-input {
   width: min(calc(var(--tx-digits, 1) * 1ch + 4px), calc(100% - 42px)); min-width: 1ch;
   padding: 0; border: 0; outline: 0; background: none; color: var(--tx-ink); font-variant-numeric: tabular-nums;
   font-size: clamp(34px, 7vw, 44px); font-weight: 580; line-height: 1.12; letter-spacing: -.045em; text-align: right;
 }
 .tx-amount-input::placeholder { color: #787284; opacity: 1; }
+.amounts-hidden .tx-amount-box .tx-amount-input {
+  font-size: clamp(14px, calc((148cqw - 62px) / var(--tx-digits, 1)), clamp(34px, 7vw, 44px));
+}
+@supports (field-sizing: content) {
+  .amounts-hidden .tx-amount-box .tx-amount-input { field-sizing: content; width: auto; max-width: calc(100% - 42px); }
+}
 .tx-ruble { flex: 0 0 auto; color: #8e889e; font-size: clamp(26px, 5vw, 32px); font-weight: 500; letter-spacing: -.05em; }
 .tx-form-grid { display: grid; grid-template-columns: minmax(0, 1fr) 144px; gap: 12px; }
 .tx-category-heading {

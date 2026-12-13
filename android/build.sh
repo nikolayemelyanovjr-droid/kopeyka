@@ -13,13 +13,13 @@ cp -R "$root/android/res/." "$work/res/"
 cp "$root/app-icon-maskable.png" "$work/res/drawable-nodpi/icon_face.png"
 cp "$root/app-icon-192.png" "$work/res/drawable-nodpi/kopeyka.png"
 site_files=(
-    index.html app.js section-swipe.js overview.js charts.js finance.js icons.js reports.js transactions.js usage.js usage-panel.js sw.js
+    index.html app.js amount-privacy.js section-swipe.js overview.js charts.js finance.js icons.js reports.js transactions.js usage.js usage-panel.js sw.js
     sync-ledger.js sync-cloud.js sync-panel.js sync.css
     account-scope.js account-config.js account-auth.js account-sync.js account-panel.js account-avatar.js account.css
     family-sync.js family-realtime.js family-panel.js family.css
     styles.css christmas.css christmas.js reports.css transactions.css manifest.webmanifest
     kopeyka-coins.svg app-icon.svg
-    app-icon-192.png app-icon-512.png app-icon-maskable.png lucide-LICENSE
+    app-icon-48.png app-icon-192.png app-icon-512.png app-icon-maskable.png lucide-LICENSE
 )
 for file in "${site_files[@]}"; do cp "$root/$file" "$work/assets/site/"; done
 cp -R "$root/fonts" "$work/assets/site/"

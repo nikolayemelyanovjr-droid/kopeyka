@@ -1,7 +1,8 @@
 import { dateKey, getCategoryById, inRange, money, rangeFor, totals } from './finance.js';
-import { renderBalanceChart } from './charts.js';
-import { renderRows } from './transactions.js';
-import { icon } from './icons.js';
+import { renderBalanceChart } from './charts.js?v=1.14.3';
+import { renderRows } from './transactions.js?v=1.14.3';
+import { icon } from './icons.js?v=1.14.3';
+import { applyAmountPrivacy, setAmount } from './amount-privacy.js';
 
 export const overviewPeriods = { day: 'День', week: 'Неделя', month: 'Месяц', year: 'Год' };
 const mounted = new WeakMap();
@@ -17,7 +18,7 @@ function plural(count, one, few, many) {
 function amountMarkup(value, className = 'stat-value') {
   const amount = money(value);
   const number = amount.slice(0, -2);
-  return `<strong class="${className}${amount.length > 11 ? ' long-value' : ''}" style="--value-length:${amount.length}">${number}&nbsp;<span class="currency">₽</span></strong>`;
+  return `<strong class="${className}${amount.length > 11 ? ' long-value' : ''}" style="--value-length:${amount.length}"><span data-amount="digits">${number}</span>&nbsp;<span class="currency">₽</span></strong>`;
 }
 
 function activityBars(records, range, type) {
@@ -75,10 +76,10 @@ function donut(shown, sum) {
     ? new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(sum) + ' ₽'
     : fullAmount;
   const size = Math.min(20, 177 / centerText.length);
-  return `<svg class="breakdown-donut" viewBox="0 0 184 184" role="img" aria-label="Расходы по категориям, всего ${fullAmount}">
+  return `<svg class="breakdown-donut" viewBox="0 0 184 184" role="img" aria-label="Расходы по категориям, всего ${fullAmount}" data-amount-label="Расходы по категориям, сумма скрыта">
     ${segments || '<circle cx="92" cy="92" r="72" stroke="#eeecf3" stroke-width="22" fill="none"/>'}
     <text x="92" y="85" text-anchor="middle" fill="#747482" font-family="inherit" font-size="12">Всего</text>
-    <text x="92" y="108" text-anchor="middle" fill="#252438" font-family="inherit" font-size="${size}" font-weight="650" letter-spacing="-.7">${centerText}</text>
+    <text data-amount x="92" y="108" text-anchor="middle" fill="#252438" font-family="inherit" font-size="${size}" font-weight="650" letter-spacing="-.7">${centerText}</text>
     </svg><div class="donut-key">${shown.length ? shown.map(item => `<div class="key-item"><i class="key-swatch" style="background:${item.color}"></i><span class="key-name"></span><b>${Math.round(item.amount / sum * 100)}%</b></div>`).join('') : '<span class="empty-compact">Расходов пока нет</span>'}</div>`;
 }
 
@@ -180,7 +181,7 @@ function updatePanel(view) {
       row.dataset.categoryKey = category.key;
       const swatch = element('i', '', 'key-swatch');
       swatch.style.backgroundColor = category.color;
-      row.append(swatch, element('span', category.name, 'detail-name'), element('b', money(category.amount)));
+      row.append(swatch, element('span', category.name, 'detail-name'), setAmount(element('b'), money(category.amount)));
       row.insertAdjacentHTML('beforeend', icon('chevron-right', 15));
       row.onclick = () => {
         if (family) childPanel({ type: 'operations', category: category.key, limit: 40 }, row);
@@ -206,7 +207,7 @@ function updatePanel(view) {
     const details = element('dl', '', 'overview-details');
     const line = (label, value) => details.append(element('dt', label), element('dd', value));
     line('Категория', category.name);
-    line('Сумма', (row.type === 'income' ? '+' : '−') + money(row.amount));
+    details.append(element('dt', 'Сумма'), setAmount(element('dd'), (row.type === 'income' ? '+' : '−') + money(row.amount)));
     if (row.hidden === false) {
       if (row.ownerName) line('Участник', row.ownerName);
       line('Дата', new Intl.DateTimeFormat('ru-RU', {day:'numeric', month:'long', year:'numeric'}).format(new Date(row.date + 'T12:00:00')));
@@ -294,6 +295,7 @@ export function renderOverview(container, {
       <header class="panel-head recent-head"><h2>Последние операции</h2><button id="${prefix}all-operations" data-ov="all-operations" class="panel-link" aria-label="Все операции"><span class="all-desktop">Все операции</span><span class="all-mobile">Все</span> ${icon('arrow-right',15)}</button></header>
       <div class="recent-list"></div>
     </section>`;
+  applyAmountPrivacy(content);
   content.querySelectorAll('.key-name').forEach((label, index) => {
     label.textContent = slices[index].name;
   });

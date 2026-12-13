@@ -1,5 +1,6 @@
 import { categories, createCategory, dateKey, getCategoryById, isFamilyTransfer, money } from './finance.js';
-import { icon } from './icons.js';
+import { amountsHidden, setAmount, createEyeButton } from './amount-privacy.js';
+import { icon } from './icons.js?v=1.14.3';
 import { recordUsage } from './usage.js';
 
 const formatShort = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short' });
@@ -76,7 +77,8 @@ function rowFor(item, onEdit, grouped = false, { family = false, categoryLookup 
   tag.style.setProperty('--tx-color', category.color);
   const date = el('span', 'tx-row-date', privateFamilyRow ? '' : when);
   const sign = item.type === 'income' ? '+' : '−';
-  const amount = el('span', 'tx-row-amount tx-' + item.type, sign + money(item.amount));
+  const amount = el('span', 'tx-row-amount tx-' + item.type);
+  setAmount(amount, sign + money(item.amount));
   node.append(badge, main, tag, date, amount, glyph('chevron-right', 16));
   node.addEventListener('click', () => transfer && !family ? openTransferDetails(item) : onEdit(item));
   return node;
@@ -107,6 +109,12 @@ window.addEventListener('kopeyka:categories-changed', () => {
   document.querySelectorAll('.tx-history-select select').forEach(updateHistoryCategoryOptions);
 });
 
+// Keep the active filters and page size. Swipe previews may also contain a history.
+const updateSearch = new WeakMap();
+window.addEventListener('kopeyka:amount-visibility', () => {
+  document.querySelectorAll('.tx-search input').forEach(search => updateSearch.get(search)?.());
+});
+
 export function renderHistory(container, transactions, onEdit, initialCategory = '') {
   const items = sorted(transactions);
   const shell = el('section', 'tx-history');
@@ -115,7 +123,6 @@ export function renderHistory(container, transactions, onEdit, initialCategory =
   const search = el('input');
   search.type = 'search';
   search.placeholder = 'Найти операцию';
-  search.setAttribute('aria-label', 'Поиск по описанию, категории или сумме');
   searchWrap.append(glyph('search', 18), search);
 
   const typeWrap = el('div', 'tx-filters');
@@ -158,11 +165,15 @@ export function renderHistory(container, transactions, onEdit, initialCategory =
   function refresh(reset = true) {
     if (reset) limit = 40;
     const query = search.value.trim().toLocaleLowerCase('ru');
+    const showAmounts = !amountsHidden();
+    search.setAttribute('aria-label', showAmounts ? 'Поиск по описанию, категории или сумме' : 'Поиск по описанию или категории');
     const filtered = items.filter(item => {
       if (activeType !== 'all' && item.type !== activeType) return false;
       if (category.value && item.category !== category.value) return false;
-      const searchable = [item.note, categoryFor(item).name, String(item.amount), money(item.amount)];
-      return !query || searchable.some(s => String(s || '').toLocaleLowerCase('ru').includes(query));
+      if (!query) return true;
+      const searchable = [item.note, categoryFor(item).name];
+      if (showAmounts) searchable.push(String(item.amount), money(item.amount));
+      return searchable.some(s => String(s || '').toLocaleLowerCase('ru').includes(query));
     });
     results.replaceChildren();
     if (!filtered.length) {
@@ -200,6 +211,7 @@ export function renderHistory(container, transactions, onEdit, initialCategory =
 
   search.addEventListener('input', () => refresh());
   category.addEventListener('change', () => refresh());
+  updateSearch.set(search, () => refresh(false));
   refresh();
 }
 
@@ -218,6 +230,46 @@ function getAmount(raw) {
   if (!/^\d+(?:\.\d{0,2})?$/.test(value)) return 0;
   const amount = Number(value);
   return Number.isFinite(amount) && amount > 0 && amount <= 999999999999 ? amount : 0;
+}
+
+// Keep the decimal keyboard without making a transaction look like a login
+// to password managers. While masked, only bullets reach selection and copy.
+function protectAmountInput(input, eye, dialog) {
+  let draft = input.value;
+  let masked = false;
+  function paint() {
+    const { selectionStart, selectionEnd } = input;
+    const text = masked ? '•'.repeat(draft.length) : draft;
+    if (text !== input.value) {
+      input.value = text;
+      input.setSelectionRange(selectionStart, selectionEnd);
+    }
+    input.style.setProperty('--tx-digits', Math.max(1, text.length));
+  }
+  function display(hide) {
+    if (!masked) draft = input.value;
+    masked = hide;
+    eye.hidden = !amountsHidden();
+    eye.showState(masked, 'сумму операции');
+    paint();
+  }
+  const reset = () => display(amountsHidden());
+  reset();
+  eye.addEventListener('click', () => display(!masked));
+  window.addEventListener('kopeyka:amount-visibility', reset);
+  dialog.addEventListener('close', () => window.removeEventListener('kopeyka:amount-visibility', reset), { once: true });
+  input.addEventListener('beforeinput', event => {
+    if (masked && (event.data?.includes('•') || event.inputType.startsWith('history'))) event.preventDefault();
+  });
+  input.addEventListener('input', () => {
+    const { value, selectionStart } = input;
+    // A native edit leaves the untouched bullets on either side of the
+    // insertion point. Align the suffix to the end of the previous draft.
+    const offset = draft.length - value.length;
+    draft = masked ? value.replace(/•/g, (_, i) => draft[i < selectionStart ? i : i + offset] ?? '•') : value;
+    paint();
+  });
+  return () => masked ? draft : input.value;
 }
 
 function presentDialog(dialog, focus) {
@@ -255,7 +307,8 @@ function openTransferDetails(item) {
   close.onclick = () => dialog.close();
   header.append(heading, close);
   const incoming = item.type === 'income';
-  const value = el('p', 'tx-transfer-value tx-' + item.type, (incoming ? '+' : '−') + money(item.amount));
+  const value = el('p', 'tx-transfer-value tx-' + item.type);
+  setAmount(value, (incoming ? '+' : '−') + money(item.amount));
   const details = el('dl', 'tx-transfer-info');
   const peer = incoming ? item.fromName : item.toName;
   const rows = [
@@ -364,11 +417,12 @@ export function openTransaction({ transaction = null, onSave, onDelete, getFamil
   amount.required = true;
   amount.setAttribute('aria-label', 'Сумма в рублях');
   amount.value = transaction ? String(transaction.amount).replace('.', ',') : '';
-  const sizeAmount = () => amount.style.setProperty('--tx-digits', Math.max(1, amount.value.length));
-  sizeAmount();
-  amount.addEventListener('input', sizeAmount);
-  amountWrap.addEventListener('click', () => amount.focus());
-  amountWrap.append(amount, el('span', 'tx-ruble', '₽'));
+  const eye = createEyeButton();
+  const readAmount = protectAmountInput(amount, eye, dialog);
+  amountWrap.addEventListener('click', event => {
+    if (!event.composedPath().includes(eye)) amount.focus();
+  });
+  amountWrap.append(amount, el('span', 'tx-ruble', '₽'), eye);
   const amountField = field('Сумма', amountWrap);
 
   note.maxLength = 240;
@@ -524,7 +578,7 @@ export function openTransaction({ transaction = null, onSave, onDelete, getFamil
       return;
     }
     if (submit.disabled) return;
-    const value = getAmount(amount.value);
+    const value = getAmount(readAmount());
     if (!value) {
       error.textContent = 'Введите сумму от 0,01 до 999 999 999 999 ₽ с точностью до копейки.';
       amount.setAttribute('aria-invalid', 'true');
@@ -589,7 +643,10 @@ export function openTransaction({ transaction = null, onSave, onDelete, getFamil
       const heading = el('h2', '', 'Удалить операцию?');
       heading.id = 'tx-delete-heading';
       dialog.setAttribute('aria-labelledby', heading.id);
-      const summary = el('p', '', (transaction.note || categoryFor(transaction).name) + ' · ' + money(transaction.amount));
+      const summary = el('p', '', (transaction.note || categoryFor(transaction).name) + ' · ');
+      const originalAmount = el('span');
+      setAmount(originalAmount, money(transaction.amount));
+      summary.append(originalAmount);
       const footer = el('div', 'tx-confirm-actions');
       const cancel = button('tx-cancel', 'Отмена');
       cancel.addEventListener('click', () => {

@@ -1,5 +1,7 @@
 // Lucide icons, licensed under ISC. See lucide-LICENSE.
 const paths = {
+  "eye": "<path d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z'/><circle cx='12' cy='12' r='3'/>",
+  "eye-off": "<path d='M3 3l18 18M9.8 5.2A10 10 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3.2 4.1M6.1 6.8A17 17 0 0 0 2 12s3.5 7 10 7c1.9 0 3.5-.6 4.9-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2'/>",
   "user-round": "<circle cx='12' cy='8' r='5'/><path d='M20 21a8 8 0 0 0-16 0'/>",
   "users-round": "<circle cx='9' cy='8' r='3.5'/><path d='M2 20a7 7 0 0 1 14 0m3-15a3.5 3.5 0 0 1 0 6m3 9a7 7 0 0 0-4-6'/>",
   "arrow-down": "<path d=\"M12 5v14\" /> <path d=\"m19 12-7 7-7-7\" />",

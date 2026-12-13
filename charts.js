@@ -1,4 +1,5 @@
 import { dateKey, money, rangeFor } from "./finance.js";
+import { applyAmountPrivacy, setAmount } from "./amount-privacy.js";
 
 const shortMonth = new Intl.DateTimeFormat("ru-RU", { month: "short" });
 const dayMonth = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" });
@@ -223,8 +224,7 @@ export function renderBalanceChart(container, list, period, anchor, openingKopec
     dot.setAttribute("cx", x);
     dot.setAttribute("cy", y);
     if (tooltipDate.textContent !== label) tooltipDate.textContent = label;
-    const amount = money(value);
-    if (tooltipAmount.textContent !== amount) tooltipAmount.textContent = amount;
+    setAmount(tooltipAmount, money(value));
     tooltip.style.left = Math.max(0, Math.min(stage.clientWidth - tooltip.offsetWidth, x - tooltip.offsetWidth / 2)) + "px";
     tooltip.style.top = (y > tooltip.offsetHeight + 9 ? y - tooltip.offsetHeight - 9 : y + 9) + "px";
   }
@@ -251,7 +251,7 @@ export function renderBalanceChart(container, list, period, anchor, openingKopec
     const xLabels = `<g transform="translate(0 ${height - 4})">${timeLabels(points, period, left, right)}</g>`;
     const grid = ticks.map(value => {
       const y = yFor(value);
-      return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#e6e3eb" stroke-width="0.8" stroke-dasharray="3 4"/><text x="${left - 8}" y="${y}" text-anchor="end" dy="0.35em">${axisValue(value)}</text>`;
+      return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#e6e3eb" stroke-width="0.8" stroke-dasharray="3 4"/><text data-amount="digits" x="${left - 8}" y="${y}" text-anchor="end" dy="0.35em">${axisValue(value)}</text>`;
     }).join("");
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     svg.innerHTML = `<defs><linearGradient id="${gradient}" x1="0" y1="0" x2="0" y2="1" gradientUnits="objectBoundingBox">
@@ -264,6 +264,7 @@ export function renderBalanceChart(container, list, period, anchor, openingKopec
       <circle cx="${last.x}" cy="${last.y}" r="4.5" fill="#6944c1" stroke="#fff" stroke-width="1.7"/>
       <g data-selection style="display:none"><line y1="${top}" y2="${bottom}" stroke="#a99ac6" stroke-dasharray="3 3"/>
       <circle r="5" fill="#6643b9" stroke="#fff" stroke-width="2"/></g>`;
+    applyAmountPrivacy(svg);
     select(selected);
   }
 

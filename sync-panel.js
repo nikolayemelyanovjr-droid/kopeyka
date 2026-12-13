@@ -1,4 +1,4 @@
-import { icon } from './icons.js';
+import { icon } from './icons.js?v=1.14.3';
 import {
   createSync, disconnectSync, getPairingCode, getSyncStatus, joinSync,
   REPO_URL, syncNow, TOKEN_URL, updateSyncToken,

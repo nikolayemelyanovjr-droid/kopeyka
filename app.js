@@ -1,22 +1,24 @@
 import { dateKey, getTransactions, inRange, isCategoryStorageKey, periodTitle, refreshCategories, saveTransactions, shiftPeriod } from './finance.js';
-import { icon } from './icons.js';
-import { overviewPeriods as periods, renderOverview } from './overview.js';
-import { openTransaction, renderHistory } from './transactions.js';
-import { renderReports } from './reports.js?v=13';
+import { icon } from './icons.js?v=1.14.3';
+import { mountAmountVisibility } from './amount-privacy.js';
+import { overviewPeriods as periods, renderOverview } from './overview.js?v=1.14.3';
+import { openTransaction, renderHistory } from './transactions.js?v=1.14.3';
+import { renderReports } from './reports.js?v=1.14.3';
 import { recordUsage } from './usage.js';
-import { mountSyncPanel } from './sync-panel.js';
+import { mountSyncPanel } from './sync-panel.js?v=1.14.3';
 import { getSyncStatus } from './sync-cloud.js';
 import { activeAccountId, isAccountLocked, isCurrentScope, logicalStorageKey, accountSelectionKey } from './account-scope.js';
 import { getAccountAuth, takeAccountNotice } from './account-auth.js';
 import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
 import { initAccountAvatar } from './account-avatar.js';
-import { renderAccount } from './account-panel.js';
+import { renderAccount } from './account-panel.js?v=1.14.3';
 import { getFamilyState, getPersonalTransferFreshness, getPersonalTransferRows, initFamilySync, wakeFamilySync, sendTransfer } from './family-sync.js?v=13';
-import { renderFamily } from './family-panel.js?v=13';
+import { renderFamily } from './family-panel.js?v=1.14.3';
 
-import { mountSectionSwipe } from './section-swipe.js?v=2';
+import { mountSectionSwipe } from './section-swipe.js?v=3';
 
 const main = document.querySelector('#main');
+const amountVisibility = mountAmountVisibility();
 const nav = document.querySelector('#primary-nav');
 const dialog = document.querySelector('#utility-dialog');
 const pages = {
@@ -184,8 +186,8 @@ function openPeriodMenu() {
   menu.querySelector('[data-today]').onclick = () => { state.anchor = new Date(); render(); };
 }
 
-function renderDashboard() {
-  renderOverview(main, {
+function renderDashboard(container) {
+  renderOverview(container, {
     transactions: state.transactions, period: state.period, anchor: state.anchor,
     onPeriodChange: changeDashboardPeriod,
     onReports: () => navigate('reports'),
@@ -203,12 +205,11 @@ function renderDashboard() {
   });
 }
 
-function renderPageHeader(page) {
+function renderPageHeader(page, intro, slot) {
   const titles = { overview: 'Финансовый обзор', operations: 'Операции', reports: 'Отчёты', family: 'Семейный бюджет', account: 'Аккаунт' };
-  const context = document.querySelector('#page-context');
-  document.querySelector('.page-intro').classList.toggle('overview-intro', page === 'overview');
-  document.querySelector('#page-title').textContent = titles[page];
-  const slot = document.querySelector('#period-slot');
+  const context = intro.querySelector('.intro-date');
+  intro.classList.toggle('overview-intro', page === 'overview');
+  intro.querySelector('h1').textContent = titles[page];
   slot.replaceChildren();
   if (page === 'overview') {
     context.innerHTML = `<span class="long-date">${uppercaseFirst(todayFormat.format(new Date()).replace(/\s?г\.$/, ''))}</span>
@@ -233,26 +234,57 @@ function renderPageHeader(page) {
   }
 }
 
+function renderSection(page, container) {
+  if (page === 'account') {
+    renderAccount(container, { openLegacySync: !activeAccountId && !requiresLogin() ? openSync : null });
+  } else if (page === 'family') {
+    renderFamily(container, {inviteCode, openAccount: openFamilyAccount, onInviteConsumed: consumeInvite});
+  } else if (page === 'reports') {
+    return renderReports(container, state.transactions, { period: state.period, anchor: state.anchor, transferFreshness:getPersonalTransferFreshness() });
+  } else if (page === 'operations') {
+    const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
+    renderHistory(container, list, edit, historyCategory);
+  } else renderDashboard(container);
+}
+
+function hideDemoControl(page) {
+  return page === 'account' || page === 'family' || !state.transactions.some(item => item.id.startsWith('demo-'));
+}
+
+const intro = document.querySelector('.page-intro');
+const footer = document.querySelector('.page-footer');
+const garland = document.querySelector('.christmas-garland');
+const phoneLayout = matchMedia('(max-width: 760px)');
+const periodSlot = document.querySelector('#period-slot');
+
+// Draw a fresh destination, without cloning an open form or changing the active route.
+function renderPreview(page, pane) {
+  const heading = intro.cloneNode(true);
+  const tools = heading.querySelector('.page-tools');
+  tools.replaceChildren();
+  const content = document.createElement('div');
+  content.className = 'app-main';
+  const foot = footer.cloneNode(true);
+  foot.querySelector('#demo-control').hidden = hideDemoControl(page);
+  foot.querySelector('#phone-download').classList.add('preview-download');
+  for (const clone of [heading, foot]) {
+    clone.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
+  }
+  pane.append(garland.cloneNode(true), heading, content, foot);
+  renderPageHeader(page, heading, phoneLayout.matches ? document.createElement('div') : tools);
+  renderSection(page, content);
+}
+
 let updatePersonalReport = null;
 function render() {
   const page = getPage();
-  updatePersonalReport = null;
-  renderPageHeader(page);
+  renderPageHeader(page, intro, periodSlot);
   document.body.classList.toggle('account-locked', requiresLogin());
   nav.innerHTML = Object.entries(pages).filter(([key]) => !requiresLogin() || key === 'account').map(([key, [name, glyph]]) =>
     `<a class="nav-item" href="#${key}" aria-label="${name}" title="${name}" ${key === page ? 'aria-current="page"' : ''}>${icon(glyph,17)}<span>${name}</span></a>`).join('');
   document.title = pages[page][0] + ' — Копейка';
-  if (page === 'account') {
-    renderAccount(main, { openLegacySync: !activeAccountId && !requiresLogin() ? openSync : null });
-  } else if (page === 'family') {
-    renderFamily(main, {inviteCode, openAccount: openFamilyAccount, onInviteConsumed: consumeInvite});
-  } else if (page === 'reports') {
-    updatePersonalReport = renderReports(main, state.transactions, { period: state.period, anchor: state.anchor, transferFreshness:getPersonalTransferFreshness() });
-  } else if (page === 'operations') {
-    const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
-    renderHistory(main, list, edit, historyCategory);
-  } else renderDashboard();
-  document.querySelector('#demo-control').hidden = page === 'account' || page === 'family' || !state.transactions.some(item => item.id.startsWith('demo-'));
+  updatePersonalReport = renderSection(page, main);
+  document.querySelector('#demo-control').hidden = hideDemoControl(page);
 }
 
 document.querySelector('#new-transaction').onclick = () => edit();
@@ -302,7 +334,15 @@ function handleRoute() {
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', handleRoute);
-mountSectionSwipe(document.querySelector('.workspace-shell'), { sections: Object.keys(pages), currentSection: getPage, navigate, enabled: () => !requiresLogin() });
+mountSectionSwipe(document.querySelector('.workspace-shell'), {
+  sections: Object.keys(pages), currentSection: getPage, enabled: () => !requiresLogin(),
+  renderPreview,
+  navigate(page) {
+    // Complete routing synchronously so a second swipe can start immediately.
+    history.pushState(null, '', '#' + page);
+    handleRoute();
+  },
+});
 let transferSignature = '';
 window.addEventListener('kopeyka:family-changed', () => {
   if (!isCurrentScope()) return;
@@ -378,12 +418,11 @@ function showSyncStatus() {
 window.addEventListener('kopeyka:sync-status', showSyncStatus);
 window.addEventListener('kopeyka:account-sync-status', showSyncStatus);
 showSyncStatus();
-const phoneLayout = matchMedia('(max-width: 760px)');
 const newAction = document.querySelector('#new-transaction');
-const periodSlot = document.querySelector('#period-slot');
 function positionControls() {
   document.querySelector(phoneLayout.matches ? '#phone-action' : '#wide-action').append(newAction);
   document.querySelector(phoneLayout.matches ? '#phone-tools' : '.page-tools').append(periodSlot);
+  document.querySelector(phoneLayout.matches ? '#phone-sync' : '#wide-sync').before(amountVisibility);
   document.querySelector(phoneLayout.matches ? '#phone-sync' : '#wide-sync').append(syncButton);
 }
 phoneLayout.addEventListener('change', positionControls);
@@ -398,5 +437,5 @@ if (activeAccountId && !requiresLogin()) {
   initFamilySync();
 }
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Офлайн-режим недоступен', error)));
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=26').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }

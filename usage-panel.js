@@ -1,4 +1,4 @@
-import { icon } from './icons.js';
+import { icon } from './icons.js?v=1.14.3';
 import { activeAccountId } from './account-scope.js';
 import { clearUsage, getUsageSummary, startUsage, usageText } from './usage.js';
 
@@ -95,7 +95,8 @@ export function createUsagePanel() {
   }
 
   function refresh(focusAction) {
-    const summary = getUsageSummary();
+    // Reading the summary can finalize an observation. A swipe preview is transient.
+    const summary = toggle.closest('[inert]') ? null : getUsageSummary();
     if (!summary) {
       showText = false;
       confirmClear = false;

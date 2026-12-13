@@ -1,4 +1,4 @@
-import { icon } from './icons.js';
+import { icon } from './icons.js?v=1.14.3';
 import {
   getAccountAvatar, getAccountAvatarStatus, prepareAccountAvatar, removeAccountAvatar,
   setAccountAvatar, syncAccountAvatarNow,

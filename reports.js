@@ -1,7 +1,8 @@
 import { dateKey, getCategoryById, inRange, isFamilyTransfer, money, periodTitle, rangeFor, shiftPeriod, totals } from './finance.js';
-import { icon } from './icons.js';
+import { icon } from './icons.js?v=1.14.3';
+import { applyAmountPrivacy } from './amount-privacy.js';
 import { recordUsage } from './usage.js';
-import { createUsagePanel } from './usage-panel.js';
+import { createUsagePanel } from './usage-panel.js?v=1.14.3';
 
 const periods = { day: 'День', week: 'Неделя', month: 'Месяц', year: 'Год' };
 const previousLabels = {
@@ -37,9 +38,13 @@ export function weeklyBreakdown(rows, transferRows, threshold) {
 function weeklyRows(now, other, familyTotals, transferFreshness) {
   const lines = familyTotals ? [['daily','Обычные расходы'],['large','Крупные покупки'],['sent','Переводы внутри семьи']]
     : weeklyTables;
+  function cell(tag, key, values) {
+    const pending = !familyTotals && transferFreshness && !transferFreshness.verifiedAt
+      && ['sent', 'received'].includes(key) && !values[key];
+    return pending ? `<${tag}>Не проверено</${tag}>` : `<${tag} data-amount>${money(values[key] / 100)}</${tag}>`;
+  }
   return lines.map(([key,label])=>`<div class="rp-week-line"><strong>${label}</strong>
-    <b>${!familyTotals&&transferFreshness&&!transferFreshness.verifiedAt&&['sent','received'].includes(key)&&!now[key]?'Не проверено':money(now[key]/100)}</b>
-    <span>${!familyTotals&&transferFreshness&&!transferFreshness.verifiedAt&&['sent','received'].includes(key)&&!other[key]?'Не проверено':money(other[key]/100)}</span></div>`).join('');
+    ${cell('b', key, now)}${cell('span', key, other)}</div>`).join('');
 }
 function initialDate(value) {
   const date = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -66,10 +71,11 @@ function metricCard(metric, current, previous, currentTitle, previousTitle) {
   return `<article class="rp-metric rp-metric--${metric.key}">
     <div class="rp-metric-heading"><span class="rp-metric-icon">${icon(metric.symbol, 20)}</span><h2>${metric.title}</h2></div>
     <div class="rp-metric-amounts">
-      <div class="rp-current-amount"><span class="rp-metric-period">${currentTitle}</span><strong class="rp-metric-value">${money(value)}</strong></div>
-      <div class="rp-metric-reference"><span>${previousTitle}</span><b>${money(reference)}</b></div>
+      <div class="rp-current-amount"><span class="rp-metric-period">${currentTitle}</span><strong class="rp-metric-value" data-amount>${money(value)}</strong></div>
+      <div class="rp-metric-reference"><span>${previousTitle}</span><b data-amount>${money(reference)}</b></div>
     </div>
-    <span class="rp-difference rp-difference--${tone}" aria-label="Изменение: ${signedDifference}">${icon(direction > 0 ? 'arrow-up-right' : direction < 0 ? 'arrow-down-right' : 'minus', 15)}${signedDifference}</span>
+    <span class="rp-difference rp-difference--${tone}" aria-label="Изменение: ${signedDifference}" ${direction ? 'data-amount-label="Размер изменения скрыт"' : ''}>
+      ${icon(direction > 0 ? 'arrow-up-right' : direction < 0 ? 'arrow-down-right' : 'minus', 15)}<span ${direction ? 'data-amount' : ''}>${signedDifference}</span></span>
   </article>`;
 }
 
@@ -104,8 +110,8 @@ function categoryRows(current, previous, type, categoryFor) {
     element.innerHTML = `
       <div class="rp-category-name"><span class="rp-category-icon">${icon(row.icon, 18)}</span><strong></strong></div>
       <div class="rp-bars">
-        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--current" style="width:${row.value / max * 100}%"></div></div><span>${money(row.value / 100)}</span></div>
-        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--previous" style="width:${row.reference / max * 100}%"></div></div><span>${money(row.reference / 100)}</span></div>
+        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--current" style="width:${row.value / max * 100}%"></div></div><span data-amount>${money(row.value / 100)}</span></div>
+        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--previous" style="width:${row.reference / max * 100}%"></div></div><span data-amount>${money(row.reference / 100)}</span></div>
       </div>`;
     element.querySelector('strong').textContent = row.name;
     if (CSS.supports('color', row.color)) element.style.setProperty('--rp-category-color', row.color);
@@ -158,6 +164,7 @@ export function renderReports(container, transactions, initial = {}) {
     const daily = period === 'week' && categoryType === 'expense' && expenseFocus === 'daily';
     container.querySelector('.rp-category-list').replaceChildren(categoryRows(daily?currentList.filter(keepDaily):currentList,
       daily?previousList.filter(keepDaily):previousList,categoryType,categoryFor));
+    applyAmountPrivacy(container);
   }
 
   function render(focusAction) {
@@ -190,7 +197,8 @@ export function renderReports(container, transactions, initial = {}) {
       <div class="rp-metrics"></div>
       ${period === 'week' ? `<section class="rp-breakdown rp-week" aria-label="Структура недели">
         <div class="rp-category-heading"><h2>Структура недели</h2><label>Крупная покупка от, ₽
-          <input type="number" data-rp="large-threshold" min="1" max="1000000000" step="1" value="${threshold}" required></label></div>
+          <input type="number" data-rp="large-threshold" min="1" max="1000000000" step="1" required>
+          <span class="rp-threshold-mask" aria-label="Порог скрыт">••••</span></label></div>
         <p>Порог одинаков для обеих недель. Крупная покупка не обязательно разовая; это деление по сумме одной операции.</p>
         <div class="rp-week-line rp-week-label"><span></span><b>${currentTitle}</b><span>${previousTitle}</span></div>
         <div class="rp-week-rows"></div><p class="rp-week-transfer-note"></p>
@@ -210,6 +218,7 @@ export function renderReports(container, transactions, initial = {}) {
       </section>
     </div>`;
 
+    if (period === 'week') container.querySelector('[data-rp="large-threshold"]').value = threshold;
     if (usagePanel) {
       const heading = container.querySelector('.rp-heading');
       heading.append(usagePanel.toggle);

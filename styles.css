@@ -53,6 +53,25 @@ a { color: inherit; text-decoration: none; }
 .download-link { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 12px; margin: 0 0 14px; font-size: 12px; color: #696879; border-radius: 10px; }
 .download-link:hover { background: #f6f4fa; color: var(--accent); }
 .brand-tools { display: none; }
+.amount-eye {
+  display: inline-flex; flex: none; align-items: center; justify-content: center;
+  width: 44px; height: 44px; padding: 0; border-radius: 13px;
+  color: #716986; border: 0; background: transparent;
+}
+.amount-eye[aria-pressed="true"] { color: #6841c6; background: #eae3fb; }
+.amount-eye:active { background: #e2d9f9; }
+@media (hover: hover) {
+  .amount-eye:hover { color: #5532b0; background: #f0ebfb; }
+}
+.account-locked .site-sidebar #amount-visibility { display: none; }
+.sidebar-foot #amount-visibility { display: flex; margin: 0 auto 12px; }
+@media (min-width: 1151px) {
+  .sidebar-foot #amount-visibility { width: 100%; justify-content: flex-start; gap: 10px; padding: 0 12px; font-size: 13px; font-weight: 550; }
+  .sidebar-foot #amount-visibility::after { content: attr(aria-label); }
+}
+.amounts-hidden [data-amount] { letter-spacing: .075em; white-space: nowrap; user-select: none; }
+.amounts-hidden .breakdown-donut [data-amount] { font-size: 20px; }
+.amounts-hidden .overview-chart svg [data-amount] { font-size: 9px; fill: #aaa5ba; }
 .local-account { width: 100%; background: transparent; text-align: left; border: 0; border-top: 1px solid var(--stroke); display: flex; align-items: center; gap: 10px; padding: 20px 3px 0; }
 .local-account:hover .account-icon { background: #e3daf6; }
 .account-icon { width: 37px; height: 37px; flex: none; display: grid; place-items: center; border-radius: 12px; color: #66518c; background: #efecf6; }
@@ -125,8 +144,8 @@ a { color: inherit; text-decoration: none; }
 .stat-income .activity-bars { fill: #78b69f; }
 .stat-expense .activity-bars { fill: #d99b7e; }
 .flow-count { font-size: 10px; color: #797786; white-space: nowrap; }
-.stat-value.long-value { font-size: clamp(15px, calc(115cqw / var(--value-length)), 29px); }
-.stat-balance .stat-value.long-value { font-size: clamp(18px, calc(106cqw / var(--value-length)), 46px); }
+:where(html:not(.amounts-hidden)) .stat-value.long-value { font-size: clamp(15px, calc(115cqw / var(--value-length)), 29px); }
+:where(html:not(.amounts-hidden)) .stat-balance .stat-value.long-value { font-size: clamp(18px, calc(106cqw / var(--value-length)), 46px); }
 
 .analytics-grid { display: grid; grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr); gap: 17px; margin: 18px 0; }
 .panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
@@ -251,7 +270,15 @@ a { color: inherit; text-decoration: none; }
   }
   #phone-action .new-transaction:active { background: #6442bb; }
   #phone-action .button-plus { font-size: 24px; line-height: 1; }
-  .brand-tools { display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; margin-left: 8px; }
+  .brand-tools { display: flex; align-items: center; justify-content: flex-end; gap: 3px; min-width: 0; margin-left: 8px; }
+  .brand-tools #amount-visibility { position: relative; background: none; isolation: isolate; }
+  .brand-tools #amount-visibility::before {
+    content: ''; position: absolute; inset: 3px; border-radius: 12px; z-index: -1;
+    background: #efebf8;
+  }
+  .brand-tools #amount-visibility[aria-pressed="true"] { color: white; }
+  .brand-tools #amount-visibility[aria-pressed="true"]::before { background: #7350ce; }
+  .brand-tools #amount-visibility:active::before { opacity: .8; }
   #phone-tools { min-width: 0; }
   #phone-sync .local-account { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; }
   #phone-sync .account-icon { width: 38px; height: 38px; }
@@ -277,8 +304,8 @@ a { color: inherit; text-decoration: none; }
   .flow-activity { flex-direction: row-reverse; align-items: end; grid-column: 1/-1; justify-content: space-between; height: 21px; gap: 2px; }
   .activity-bars { width: 39px; height: 16px; }
   .flow-count { font-size: 10px; line-height: 15px; }
-  .stat-balance .stat-value.long-value { font-size: clamp(17px, calc(110cqw / var(--value-length)), 38px); }
-  .flow-body .stat-value.long-value { font-size: clamp(13px, calc(173cqw / var(--value-length)), 26px); }
+  :where(html:not(.amounts-hidden)) .stat-balance .stat-value.long-value { font-size: clamp(17px, calc(110cqw / var(--value-length)), 38px); }
+  :where(html:not(.amounts-hidden)) .flow-body .stat-value.long-value { font-size: clamp(13px, calc(173cqw / var(--value-length)), 26px); }
   .analytics-grid { grid-template-columns: 1fr; gap: 12px; margin: 12px 0; }
   .panel-head { padding: 17px 17px 0; }
   .panel h2 { font-size: 18px; }
@@ -299,11 +326,22 @@ a { color: inherit; text-decoration: none; }
   #phone-action .new-transaction { width: 52px; justify-content: center; padding: 0; }
   #phone-action .phone-action-label { display: none; }
 }
+@media (max-width: 411px) {
+  .brand-bar { padding-inline: 14px; }
+  .brand { gap: 6px; font-size: 21px; }
+  .brand-tools { gap: 0; margin-left: 5px; }
+  #phone-tools .period-button { gap: 3px; padding-inline: 6px; }
+  #phone-tools .period-button svg:first-child { display: none; }
+}
+@media (max-width: 335px) {
+  .brand:has(+ .brand-tools #period-slot:not(:empty)) .brand-name { display: none; }
+}
 @media (max-width: 355px) {
   .nav-item { font-size: 9px; padding-inline: 0; }
   #phone-action .new-transaction { padding-inline: 10px; }
   .workspace-inner { padding-left: 12px; padding-right: 12px; }
   .brand-bar { padding-left: 14px; padding-right: 14px; }
+  .brand { gap: 5px; font-size: 19px; }
   .period-button { font-size: 10px; }
   .flow-card { padding-left: 11px; padding-right: 11px; }
   .flow-count { font-size: 9px; }
@@ -315,7 +353,30 @@ a { color: inherit; text-decoration: none; }
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
 
-/* Contain the sliding content, without moving the fixed dock or the snow canvas. */
+.swipe-preview {
+  position: absolute;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+@media (min-width: 761px) {
+  .preview-download { display: none; }
+}
+
+/* Restrict touch handling to the pages. The fixed dock and snow stay in place. */
 @media (max-width: 760px), (max-width: 1000px) and (hover: none) and (pointer: coarse) {
-  .workspace-shell { overflow-x: clip; }
+  .workspace-shell {
+    position: relative;
+    overflow: hidden;
+    overflow: clip;
+    touch-action: pan-y pinch-zoom;
+    min-height: calc(100vh - 67px);
+    min-height: calc(100dvh - 67px);
+  }
+  .workspace-shell.is-swiping > .workspace-inner {
+    will-change: transform, opacity;
+    pointer-events: none;
+  }
 }

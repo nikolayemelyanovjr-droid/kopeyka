@@ -1,7 +1,8 @@
-import { icon } from './icons.js';
+import { icon } from './icons.js?v=1.14.3';
+import { applyAmountPrivacy } from './amount-privacy.js';
 import { dateKey, money, periodTitle, rangeFor, shiftPeriod } from './finance.js';
-import { renderOverview } from './overview.js';
-import { renderReports } from './reports.js?v=13';
+import { renderOverview } from './overview.js?v=1.14.3';
+import { renderReports } from './reports.js?v=1.14.3';
 import {
   createFamily, createFamilyInvite, getFamilyState, joinFamily, leaveFamily,
   removeFamilyMember, syncFamilyNow, updateFamilyProfile,
@@ -45,7 +46,7 @@ function peopleReport(members, rows, sums, uid) {
     ${members.map(member => {
       const values = byId.get(member.id);
       return `<div class="fm-person"><b>${escaped(member.name || 'Участник')}${member.id === uid ? ' <small>· Я</small>' : ''}</b>
-        ${['income','expense'].map(type => `<span><b>${escaped(amount(values[type]))}</b><small>${share(values[type], sums[type])}</small></span>`).join('')}</div>`;
+        ${['income','expense'].map(type => `<span><b data-amount>${escaped(amount(values[type]))}</b><small>${share(values[type], sums[type])}</small></span>`).join('')}</div>`;
     }).join('')}</section>`;
 }
 
@@ -101,7 +102,7 @@ function transferHistory(state, memberId, period, anchor) {
       const sent = x.fromId === focal, received = x.toId === focal;
       const label = sent ? 'Перевод семье' : received ? 'Перевод от семьи' : 'Перевод между участниками';
       return `<li><span class="fm-glyph">${icon('arrow-left-right',18)}</span><div><strong>${label}</strong><small>${escaped(from)} → ${escaped(to)} · ${escaped(x.date.split('-').reverse().join('.'))}</small></div>
-        <b>${sent?'−':received?'+':''}${escaped(money(x.amount))}</b></li>`;
+        <b data-amount>${sent?'−':received?'+':''}${escaped(money(x.amount))}</b></li>`;
     }).join('')+'</ul>' : '<p class="fm-transfer-empty">За этот период переводов нет.</p>'}
   </section>`;
 }
@@ -248,6 +249,7 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     const sums = {income:0, expense:0};
     for (const row of selected) sums[row.type] += minor(row.amount);
     host.innerHTML = peopleReport(stateSnapshot.members,selected,sums,stateSnapshot.uid);
+    applyAmountPrivacy(host);
   }
 
   function showTab(next) {
@@ -299,8 +301,10 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     if (viewKey !== renderedView) {
       renderedView = viewKey;
       const transactions = rows.filter(row => memberId ? row.ownerId === memberId : !row.transfer);
-      if (tab === 'transfers') host.innerHTML = transferHistory(state, memberId, period, anchor);
-      else if (tab === 'overview') {
+      if (tab === 'transfers') {
+        host.innerHTML = transferHistory(state, memberId, period, anchor);
+        applyAmountPrivacy(host);
+      } else if (tab === 'overview') {
         renderOverview(host, {transactions,balanceTransactions:memberId ? transactions : rows,period,anchor,family:true,
           onPeriodChange(next) { period = next; refresh(); },
           onReports() { showTab('reports'); content.querySelector('[data-fm=tab-reports]').focus({preventScroll:true}); },
