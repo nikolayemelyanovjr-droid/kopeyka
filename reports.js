@@ -59,7 +59,17 @@ function dateControl(action, date, title, label) {
   </label>`;
 }
 
-function metricCard(metric, current, previous, currentTitle, previousTitle) {
+function transferShare(rows, freshness, knownMemberScope) {
+  const values = rows.filter(row => row.type === 'income' && isFamilyTransfer(row));
+  const pending = freshness && (!freshness.verifiedAt || Date.now() - freshness.verifiedAt > 95000);
+  if (!values.length) {
+    if (pending) return '<small class="rp-transfer-share">Переводы от семьи: не проверены</small>';
+    if (!freshness && !knownMemberScope) return '';
+  }
+  return `<small class="rp-transfer-share">Из них от семьи: <b data-amount>${money(totals(values).income)}</b>${pending ? ' · по доступным данным' : ''}</small>`;
+}
+
+function metricCard(metric, current, previous, currentTitle, previousTitle, currentShare = '', previousShare = '') {
   const value = current[metric.key];
   const reference = previous[metric.key];
   const difference = Math.round((value - reference) * 100) / 100;
@@ -71,27 +81,28 @@ function metricCard(metric, current, previous, currentTitle, previousTitle) {
   return `<article class="rp-metric rp-metric--${metric.key}">
     <div class="rp-metric-heading"><span class="rp-metric-icon">${icon(metric.symbol, 20)}</span><h2>${metric.title}</h2></div>
     <div class="rp-metric-amounts">
-      <div class="rp-current-amount"><span class="rp-metric-period">${currentTitle}</span><strong class="rp-metric-value" data-amount>${money(value)}</strong></div>
-      <div class="rp-metric-reference"><span>${previousTitle}</span><b data-amount>${money(reference)}</b></div>
+      <div class="rp-current-amount"><span class="rp-metric-period">${currentTitle}</span><strong class="rp-metric-value" data-amount>${money(value)}</strong>${currentShare}</div>
+      <div class="rp-metric-reference"><span>${previousTitle}</span><b data-amount>${money(reference)}</b>${previousShare}</div>
     </div>
     <span class="rp-difference rp-difference--${tone}" aria-label="Изменение: ${signedDifference}" ${direction ? 'data-amount-label="Размер изменения скрыт"' : ''}>
       ${icon(direction > 0 ? 'arrow-up-right' : direction < 0 ? 'arrow-down-right' : 'minus', 15)}<span ${direction ? 'data-amount' : ''}>${signedDifference}</span></span>
   </article>`;
 }
 
-function categoryRows(current, previous, type, categoryFor) {
+function categoryRows(current, previous, type, categoryFor, titles, showDetails, rebind) {
   const amounts = new Map();
-  for (const [list, key] of [[current, 'value'], [previous, 'reference']]) {
+  for (const [list, key, side] of [[current, 'value', 'current'], [previous, 'reference', 'previous']]) {
     for (const transaction of list) {
       if (transaction.type !== type) continue;
       const category = categoryFor(transaction);
       if (!category) continue;
       let row = amounts.get(category.id);
       if (!row) {
-        row = { ...category, value: 0, reference: 0 };
+        row = { ...category, value: 0, reference: 0, current: [], previous: [] };
         amounts.set(category.id, row);
       }
       row[key] += Math.round(transaction.amount * 100);
+      row[side].push(transaction);
     }
   }
   const rows = [...amounts.values()].sort((a, b) => b.value - a.value || b.reference - a.reference || a.name.localeCompare(b.name, 'ru'));
@@ -109,10 +120,25 @@ function categoryRows(current, previous, type, categoryFor) {
     element.className = 'rp-category';
     element.innerHTML = `
       <div class="rp-category-name"><span class="rp-category-icon">${icon(row.icon, 18)}</span><strong></strong></div>
-      <div class="rp-bars">
-        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--current" style="width:${row.value / max * 100}%"></div></div><span data-amount>${money(row.value / 100)}</span></div>
-        <div class="rp-bar-entry"><div class="rp-track"><div class="rp-bar rp-bar--previous" style="width:${row.reference / max * 100}%"></div></div><span data-amount>${money(row.reference / 100)}</span></div>
-      </div>`;
+      <div class="rp-bars"></div>`;
+    for (const [side, sum] of [['current', row.value], ['previous', row.reference]]) {
+      const clickable = row[side].length > 0;
+      const bar = document.createElement(clickable ? 'button' : 'div');
+      bar.className = 'rp-bar-entry';
+      bar.innerHTML = `<div class="rp-track" aria-hidden="true"><div class="rp-bar rp-bar--${side}" style="width:${max ? Math.max(0, sum / max * 100) : 0}%"></div></div>
+        <span class="rp-bar-amount"><span data-amount>${money(sum / 100)}</span>${clickable ? icon('chevron-right', 14) : ''}</span>`;
+      if (clickable) {
+        bar.type = 'button';
+        bar.setAttribute('aria-haspopup', 'dialog');
+        bar.setAttribute('aria-label', `Операции: ${row.name}, ${titles[side]}, ${money(sum / 100)}`);
+        bar.dataset.amountLabel = `Операции: ${row.name}, ${titles[side]}`;
+        bar.dataset.category = row.id;
+        bar.dataset.side = side;
+        bar.addEventListener('click', () => showDetails(bar, row, side, sum));
+        rebind(bar, row, side, sum);
+      }
+      element.querySelector('.rp-bars').append(bar);
+    }
     element.querySelector('strong').textContent = row.name;
     if (CSS.supports('color', row.color)) element.style.setProperty('--rp-category-color', row.color);
     fragment.append(element);
@@ -135,16 +161,89 @@ export function renderReports(container, transactions, initial = {}) {
   let expenseFocus = initial.expenseFocus === 'daily' ? 'daily' : 'all';
   const keepDaily = item => !isFamilyTransfer(item) && item.transfer !== true && Math.round(item.amount * 100) < Math.round(threshold * 100);
 
+  let details = null;
+  let focusTarget = null;
+  const detailDate = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+
+  function showDetails(button, category, side, sum, title, daily) {
+    const rows = [...category[side]].sort((a, b) => b.date.localeCompare(a.date)
+      || (b.time || '').localeCompare(a.time || ''));
+    const heading = details.querySelector('h2');
+    heading.textContent = category.name;
+    const scope = familyTotals ? 'Семья в целом' : usagePanel ? 'Личный отчёт' : rows[0]?.ownerName || 'Участник семьи';
+    details.querySelector('.rp-detail-context').textContent = [
+      title, categoryType === 'expense' ? 'Расходы' : 'Доходы', scope, daily && 'Только обычные',
+    ].filter(Boolean).join(' · ');
+    const total = document.createElement('strong');
+    total.dataset.amount = '';
+    total.textContent = money(sum / 100);
+    details.querySelector('.rp-detail-total strong').replaceWith(total);
+    const list = details.querySelector('ul');
+    list.replaceChildren(...rows.map(row => {
+      const line = document.createElement('li');
+      const date = document.createElement('time');
+      date.dateTime = row.date;
+      date.textContent = detailDate.format(initialDate(row.date));
+      const info = document.createElement('div');
+      info.append(date);
+      const note = [familyTotals && row.ownerName, !row.hidden && row.note].filter(Boolean).join(' · ');
+      if (note) {
+        const description = document.createElement('span');
+        description.className = 'rp-detail-note';
+        description.textContent = note;
+        info.append(description);
+      }
+      const amount = document.createElement('strong');
+      amount.dataset.amount = '';
+      amount.textContent = money(row.amount);
+      line.append(info, amount);
+      return line;
+    }));
+    applyAmountPrivacy(details);
+    const scopeKey = familyTotals ? 'family' : usagePanel ? 'personal' : rows[0]?.ownerId ?? null;
+    focusTarget = { button, categoryId: category.id, side, scopeKey };
+    if (!details.open) details.showModal();
+  }
+
+  function buildDetails() {
+    const dialog = container.querySelector('.rp-details');
+    const heading = dialog.querySelector('h2');
+    // A personal report or a family report can be recreated in the same page.
+    heading.id = 'rp-details-title';
+    dialog.setAttribute('aria-labelledby', heading.id);
+    dialog.setAttribute('aria-describedby', 'rp-details-context');
+    dialog.querySelector('button').onclick = () => dialog.close();
+    dialog.addEventListener('close', () => {
+      if (!focusTarget || dialog !== details) return;
+      const replacement = focusTarget.button.isConnected ? focusTarget.button :
+        Array.from(container.querySelectorAll('button.rp-bar-entry')).find(button =>
+          button.dataset.category === focusTarget.categoryId && button.dataset.side === focusTarget.side);
+      (replacement || container.querySelector(`[data-rp="type-${categoryType}"]`))?.focus({ preventScroll: true });
+      focusTarget = null;
+    });
+    dialog.addEventListener('click', event => {
+      if (event.target !== dialog) return;
+      const bounds = dialog.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+    });
+    return dialog;
+  }
+
   function updateAmounts() {
     const other = comparison === 'previous' ? shiftPeriod(period, anchor, -1) : customAnchor;
     const currentTitle = periodTitle(period, anchor);
     const previousTitle = periodTitle(period, other);
     const currentList = inRange(transactions, rangeFor(period, anchor));
     const previousList = inRange(transactions, rangeFor(period, other));
+    // Refresh a visible list in-place only while its category, period and member scope still match.
+    const selected = details.open ? focusTarget : null;
+    let refreshed = false;
     const currentTotals = totals(currentList);
     const previousTotals = totals(previousList);
     container.querySelector('.rp-metrics').innerHTML = metrics.map(metric =>
-      metricCard(metric, currentTotals, previousTotals, currentTitle, previousTitle)).join('');
+      metricCard(metric, currentTotals, previousTotals, currentTitle, previousTitle,
+        metric.key === 'income' && !familyTotals ? transferShare(currentList, transferFreshness, !usagePanel) : '',
+        metric.key === 'income' && !familyTotals ? transferShare(previousList, transferFreshness, !usagePanel) : '')).join('');
     const breakdown = container.querySelector('.rp-week');
     if (breakdown) {
       const currentTransfers = transferRows === null ? currentList : inRange(transferRows, rangeFor(period, anchor));
@@ -163,7 +262,17 @@ export function renderReports(container, transactions, initial = {}) {
     }
     const daily = period === 'week' && categoryType === 'expense' && expenseFocus === 'daily';
     container.querySelector('.rp-category-list').replaceChildren(categoryRows(daily?currentList.filter(keepDaily):currentList,
-      daily?previousList.filter(keepDaily):previousList,categoryType,categoryFor));
+      daily?previousList.filter(keepDaily):previousList,categoryType,categoryFor,
+      { current: currentTitle, previous: previousTitle },
+      (button, category, side, sum) => showDetails(button, category, side, sum, side === 'current' ? currentTitle : previousTitle, daily),
+      (button, category, side, sum) => {
+        if (!selected || category.id !== selected.categoryId || side !== selected.side) return;
+        const scopeKey = familyTotals ? 'family' : usagePanel ? 'personal' : category[side][0]?.ownerId ?? null;
+        if (scopeKey !== selected.scopeKey) return;
+        showDetails(button, category, side, sum, side === 'current' ? currentTitle : previousTitle, daily);
+        refreshed = true;
+      }));
+    if (selected && !refreshed) details.close();
     applyAmountPrivacy(container);
   }
 
@@ -214,8 +323,16 @@ export function renderReports(container, transactions, initial = {}) {
           </div>
         </div>
         <div class="rp-legend"><span><i class="rp-current-key"></i>${currentTitle}</span><span><i class="rp-previous-key"></i>${previousTitle}</span></div>
+        <p class="rp-category-hint">Нажмите на сумму, чтобы посмотреть операции за этот период.</p>
         <div class="rp-category-list"></div>
       </section>
+      <dialog class="utility-dialog rp-details">
+        <header class="utility-head"><div><h2></h2><p class="rp-detail-context" id="rp-details-context"></p></div>
+          <button type="button" class="icon-button" aria-label="Закрыть" autofocus>${icon('x', 17)}</button>
+        </header>
+        <div class="rp-detail-total"><span>Итого по категории</span><strong></strong></div>
+        <ul class="rp-detail-list" aria-label="Операции"></ul>
+      </dialog>
     </div>`;
 
     if (period === 'week') container.querySelector('[data-rp="large-threshold"]').value = threshold;
@@ -225,6 +342,7 @@ export function renderReports(container, transactions, initial = {}) {
       heading.after(usagePanel.panel);
       usagePanel.refresh();
     }
+    details = buildDetails();
     updateAmounts();
     container.querySelector('.rp-report').addEventListener('click', event => {
       const element = event.target.closest('button[data-rp]');

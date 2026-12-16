@@ -42,6 +42,63 @@ function cleanCategoryName(name) {
   return typeof name === "string" ? name.normalize("NFKC").trim().replace(/\s+/gu, " ") : "";
 }
 
+// A category’s appearance is independent of spending, chart order and the device.
+const customCategoryThemes = [
+  [/подар|сувенир|gift/u, "gift", "#bb568d"],
+  [/кофе|coffee/u, "coffee", "#ad6940"],
+  [/кафе|ресторан|доставк[аи] еды|еда вне/u, "utensils", "#cd7049"],
+  [/подписк|интернет|связь|стриминг|subscription/u, "repeat-2", "#4279b5"],
+  [/рассрочк|суперсплит|кредит|долг|ипотек/u, "credit-card", "#7655b9"],
+  [/здоров|аптек|врач|лечен|стомат|health/u, "heart-pulse", "#55905d"],
+  [/квартир|ремонт|жиль[её]|коммун|мебель|^дом$/u, "house", "#7460c0"],
+  [/такси|авто|бензин|топлив|парков/u, "car", "#388b91"],
+  [/транспорт|проезд|метро|автобус/u, "bus", "#49857c"],
+  [/продукт|магазин еды|бакале/u, "shopping-basket", "#779247"],
+  [/к[еэ]шб[еэ]к|возврат|компенсац/u, "rotate-ccw", "#348388"],
+  [/одежд|обув|покупк/u, "shopping-bag", "#596ebb"],
+  [/путешеств|поездк|отпуск|билет|кино|театр/u, "ticket", "#9d579d"],
+  [/уч[её]б|образован|курс|книг/u, "notebook-tabs", "#387caa"],
+  [/зарплат|оклад|преми|стипенди/u, "briefcase-business", "#40886d"],
+  [/вклад|процент|инвест|дивиденд/u, "trending-up", "#5a8b48"],
+  [/подработк|фриланс|гонорар/u, "laptop", "#535ead"],
+  [/пожертвован|благотвор|помощь/u, "users-round", "#9d5971"],
+  [/реб[её]н|дет[ис]|семь[яиею]/u, "users-round", "#ba7443"],
+  [/налог|госпошлин|штраф/u, "landmark", "#777392"],
+];
+const extraSymbols = ["tag", "shapes", "receipt", "wallet", "layers", "circle-dot", "calendar", "shopping-bag"];
+const incomeSymbols = ["banknote", "coins", "wallet", "landmark", "briefcase-business", "trending-up", "circle-dollar-sign"];
+
+function categoryHash(value) {
+  let hash = 2166136261;
+  for (const ch of value) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619);
+  return hash >>> 0;
+}
+
+function categoryShade(base, hash) {
+  // A small fixed variation separates names in the same thematic family.
+  const shift = (hash % 47) - 23;
+  return "#" + (base.slice(1).match(/../g)).map((pair, i) => {
+    const value = parseInt(pair, 16) + shift + ((hash >>> (i * 5 + 6)) % 9) - 4;
+    return Math.max(0, Math.min(255, value)).toString(16).padStart(2, "0");
+  }).join("");
+}
+
+export function customCategoryAppearance(type, name) {
+  const canonical = cleanCategoryName(name).toLocaleLowerCase("ru-RU");
+  const hash = categoryHash(type + ":" + canonical);
+  const theme = customCategoryThemes.find(([pattern]) => pattern.test(canonical));
+  if (theme) return { icon: theme[1], color: categoryShade(theme[2], hash) };
+  const symbols = type === "income" ? incomeSymbols : extraSymbols;
+  const hue = hash % 360, saturation = 43 + ((hash >>> 12) % 17), lightness = 43 + ((hash >>> 18) % 15);
+  const a = saturation * Math.min(lightness, 100 - lightness) / 100;
+  const channel = n => {
+    const k = (n + hue / 30) % 12;
+    const value = lightness - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(255 * value / 100).toString(16).padStart(2, "0");
+  };
+  return { icon: symbols[(hash >>> 24) % symbols.length], color: "#" + [0, 8, 4].map(channel).join("") };
+}
+
 function buildCategory(type, name) {
   if (type !== "income" && type !== "expense") throw new Error("Выберите доход или расход.");
   const displayName = cleanCategoryName(name);
@@ -54,8 +111,7 @@ function buildCategory(type, name) {
   // A reversible encoding gives simultaneous creates the same key, even in different tabs.
   const codePoints = Array.from(canonicalName, ch => ch.codePointAt(0));
   const id = "user-" + type + "-" + codePoints.map(code => code.toString(36)).join("-");
-  const colorIndex = codePoints.reduce((value, code) => (value * 31 + code) % 7, 0);
-  return { id, name: displayName, type, icon: type === "income" ? "banknote" : "tag", color: builtInCategories[colorIndex].color };
+  return { id, name: displayName, type, ...customCategoryAppearance(type, canonicalName) };
 }
 
 export function checkedSyncCategory(id, data) {

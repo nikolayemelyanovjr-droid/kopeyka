@@ -115,7 +115,7 @@ window.addEventListener('kopeyka:amount-visibility', () => {
   document.querySelectorAll('.tx-search input').forEach(search => updateSearch.get(search)?.());
 });
 
-export function renderHistory(container, transactions, onEdit, initialCategory = '') {
+export function renderHistory(container, transactions, onEdit, initialCategory = '', initialType = 'all') {
   const items = sorted(transactions);
   const shell = el('section', 'tx-history');
   const toolbar = el('div', 'tx-history-toolbar');
@@ -128,7 +128,7 @@ export function renderHistory(container, transactions, onEdit, initialCategory =
   const typeWrap = el('div', 'tx-filters');
   typeWrap.setAttribute('role', 'group');
   typeWrap.setAttribute('aria-label', 'Тип операции');
-  let activeType = 'all';
+  let activeType = ['expense', 'income'].includes(initialType) ? initialType : 'all';
   const typeOptions = [['all', 'Все'], ['expense', 'Расходы'], ['income', 'Доходы']];
   const typeButtons = typeOptions.map(([value, label]) => {
     const btn = button('tx-filter', label);

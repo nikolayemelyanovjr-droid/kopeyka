@@ -1,9 +1,9 @@
 import { dateKey, getTransactions, inRange, isCategoryStorageKey, periodTitle, refreshCategories, saveTransactions, shiftPeriod } from './finance.js';
 import { icon } from './icons.js?v=1.14.3';
 import { mountAmountVisibility } from './amount-privacy.js';
-import { overviewPeriods as periods, renderOverview } from './overview.js?v=1.14.3';
-import { openTransaction, renderHistory } from './transactions.js?v=1.14.3';
-import { renderReports } from './reports.js?v=1.14.3';
+import { overviewPeriods as periods, renderOverview } from './overview.js?v=20261216';
+import { openTransaction, renderHistory } from './transactions.js?v=20261216';
+import { renderReports } from './reports.js?v=20261216';
 import { recordUsage } from './usage.js';
 import { mountSyncPanel } from './sync-panel.js?v=1.14.3';
 import { getSyncStatus } from './sync-cloud.js';
@@ -12,8 +12,8 @@ import { getAccountAuth, takeAccountNotice } from './account-auth.js';
 import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
 import { initAccountAvatar } from './account-avatar.js';
 import { renderAccount } from './account-panel.js?v=1.14.3';
-import { getFamilyState, getPersonalTransferFreshness, getPersonalTransferRows, initFamilySync, wakeFamilySync, sendTransfer } from './family-sync.js?v=13';
-import { renderFamily } from './family-panel.js?v=1.14.3';
+import { getFamilyState, getPersonalTransferFreshness, getPersonalTransferRows, initFamilySync, wakeFamilySync, sendTransfer } from './family-sync.js?v=20261216';
+import { renderFamily } from './family-panel.js?v=20261216';
 
 import { mountSectionSwipe } from './section-swipe.js?v=3';
 
@@ -44,6 +44,7 @@ const uppercaseFirst = text => text[0].toUpperCase() + text.slice(1);
 let noticeTimer;
 let historyRange = null;
 let historyCategory = '';
+let historyType = 'all';
 let inviteCode = '';
 const pendingInviteKey = 'kopeyka.family.pending-invite';
 
@@ -195,11 +196,13 @@ function renderDashboard(container) {
     onOperations() {
       historyRange = null;
       historyCategory = '';
+      historyType = 'all';
       navigate('operations');
     },
-    onCategory(categoryId, range) {
+    onCategory(categoryId, range, type) {
       historyRange = range;
       historyCategory = categoryId;
+      historyType = type;
       navigate('operations');
     },
   });
@@ -229,7 +232,7 @@ function renderPageHeader(page, intro, slot) {
       : historyRange ? periodTitle(state.period, state.anchor) : 'История доходов и расходов';
     if (page === 'operations' && historyRange) {
       slot.innerHTML = '<button class="outlined-button" id="clear-range">За всё время</button>';
-      slot.firstElementChild.onclick = () => { historyCategory = ''; historyRange = null; render(); };
+      slot.firstElementChild.onclick = () => { historyCategory = ''; historyRange = null; historyType = 'all'; render(); };
     }
   }
 }
@@ -243,7 +246,7 @@ function renderSection(page, container) {
     return renderReports(container, state.transactions, { period: state.period, anchor: state.anchor, transferFreshness:getPersonalTransferFreshness() });
   } else if (page === 'operations') {
     const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
-    renderHistory(container, list, edit, historyCategory);
+    renderHistory(container, list, edit, historyCategory, historyType);
   } else renderDashboard(container);
 }
 
@@ -305,7 +308,7 @@ dialog.addEventListener('click', event => { if (event.target === dialog && !even
 } });
 nav.addEventListener('click', event => {
   if (event.target.closest('a')?.hash === '#operations') {
-    historyRange = null; historyCategory = '';
+    historyRange = null; historyCategory = ''; historyType = 'all';
     if (getPage() === 'operations') render();
   }
 });
@@ -437,5 +440,5 @@ if (activeAccountId && !requiresLogin()) {
   initFamilySync();
 }
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=26').catch(error => console.warn('Офлайн-режим недоступен', error)));
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=27').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }

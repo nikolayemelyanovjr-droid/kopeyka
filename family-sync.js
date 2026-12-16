@@ -3,7 +3,7 @@ import { SUPABASE_URL, SUPABASE_KEY } from './account-config.js';
 import { activeAccountId, isCurrentWalletScope, walletStorage, logicalStorageKey, accountSelectionKey } from './account-scope.js';
 import { getAccountName } from './account-sync.js';
 import { captureLedger, validateLedger, mergeLedgers } from './sync-ledger.js';
-import { getCategoryById, isFamilyTransfer } from './finance.js';
+import { customCategoryAppearance, getCategoryById, isFamilyTransfer } from './finance.js';
 import { createFamilyRealtime } from './family-realtime.js?v=13';
 
 const encoder = new TextEncoder();
@@ -253,7 +253,8 @@ function format(group, members, moves) {
     if (!doc) continue;
     for (const { value } of Object.values(doc.ledger.entries)) {
       if (!value) continue;
-      const custom = doc.ledger.categories[value.category], cat = getCategoryById(value.category);
+      const custom = doc.ledger.categories[value.category];
+      const cat = custom ? customCategoryAppearance(value.type, custom.name) : getCategoryById(value.category);
       next.transactions.push({ id: value.id, ownerId: uid, type: value.type, amount: value.amount, date: value.date, time: value.time,
         category: value.category, categoryName: custom?.name || cat?.name || 'Другое', categoryColor: cat?.color || '#aaa0cc',
         categoryIcon: cat?.icon || (value.type === 'expense' ? 'tag' : 'banknote'), note: value.shareFamilyNote === true ? value.note : '', hidden: value.shareFamilyNote !== true });

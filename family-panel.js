@@ -1,12 +1,12 @@
 import { icon } from './icons.js?v=1.14.3';
 import { applyAmountPrivacy } from './amount-privacy.js';
 import { dateKey, money, periodTitle, rangeFor, shiftPeriod } from './finance.js';
-import { renderOverview } from './overview.js?v=1.14.3';
-import { renderReports } from './reports.js?v=1.14.3';
+import { renderOverview } from './overview.js?v=20261216';
+import { renderReports } from './reports.js?v=20261216';
 import {
   createFamily, createFamilyInvite, getFamilyState, joinFamily, leaveFamily,
   removeFamilyMember, syncFamilyNow, updateFamilyProfile,
-} from './family-sync.js?v=13';
+} from './family-sync.js?v=20261216';
 
 const mounted = new WeakMap();
 const shareBase = 'https://nikolayemelyanovjr-droid.github.io/kopeyka/';

@@ -162,3 +162,30 @@
 .rp-week-line>:not(:first-child){text-align:right;overflow-wrap:anywhere}.rp-week-label{font-size:.78rem;color:var(--muted,#5e5570)}
 .rp-week .rp-segment{margin-top:5px}
 @media(max-width:420px){.rp-week-line{font-size:.82rem;gap:5px}.rp-week-label{font-size:.7rem}}
+
+.rp-report .rp-category-hint { margin: 0 0 11px; color: var(--rp-muted); font-size: 13px; }
+.rp-report button.rp-bar-entry { min-height: 44px; width: 100%; padding: 4px 5px;
+  border: 0; border-radius: 9px; background: transparent; text-align: left; }
+.rp-report button.rp-bar-entry:hover { background: var(--rp-tint); }
+.rp-bar-entry:not(button) { padding: 4px 5px; }
+.rp-bar-amount { display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; white-space: nowrap; }
+.rp-bar-amount > svg { color: var(--rp-accent); flex: none; }
+.rp-bar-entry:not(button) .rp-bar-amount { padding-right: 17px; }
+.rp-transfer-share { display: block; flex-basis: 100%; margin-top: 3px; color: var(--rp-muted); font-size: 12px; }
+.rp-transfer-share b, .rp-metric-reference .rp-transfer-share b { color: inherit; font-size: inherit; font-weight: 650; letter-spacing: normal; }
+.rp-details { width: min(475px,calc(100% - 24px)); }
+.rp-details .utility-head { align-items: flex-start; }
+.rp-details .utility-head > div { min-width: 0; overflow-wrap: anywhere; }
+.rp-details .utility-head button { flex: none; min-width: 44px; min-height: 44px; }
+.rp-details .rp-detail-context { margin-top: 5px; overflow-wrap: anywhere; }
+.rp-detail-total, .rp-detail-list li { display: grid; grid-template-columns: minmax(0,1fr) max-content; gap: 10px; align-items: start; padding: 12px 0; }
+.rp-detail-total { border-bottom: 1px solid var(--rp-line); }
+.rp-detail-list { padding: 0; margin: 0; list-style: none; }
+.rp-detail-list li + li { border-top: 1px solid var(--rp-line); }
+.rp-detail-list time { display: block; font-size: .86rem; }
+.rp-detail-note { display: block; color: var(--rp-muted); font-size: .8rem; overflow-wrap: anywhere; margin-top: 3px; }
+.amounts-hidden .rp-detail-note, .amounts-hidden .rp-bar { visibility: hidden; }
+@media (max-width: 520px) {
+  .rp-details { margin-inline: auto; padding: 17px; }
+  .rp-detail-total, .rp-detail-list li { gap: 7px; }
+}

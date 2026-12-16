@@ -1,6 +1,6 @@
-import { dateKey, getCategoryById, inRange, money, rangeFor, totals } from './finance.js';
+import { dateKey, getCategoryById, inRange, isFamilyTransfer, money, rangeFor, totals } from './finance.js';
 import { renderBalanceChart } from './charts.js?v=1.14.3';
-import { renderRows } from './transactions.js?v=1.14.3';
+import { renderRows } from './transactions.js?v=20261216';
 import { icon } from './icons.js?v=1.14.3';
 import { applyAmountPrivacy, setAmount } from './amount-privacy.js';
 
@@ -47,21 +47,17 @@ function flowCard(type, records, value, range) {
   const incoming = type === 'income';
   const label = incoming ? 'Доходы' : 'Расходы';
   const count = records.length;
+  const fromFamily = incoming ? records.reduce((sum, row) => sum + (isFamilyTransfer(row) ? Math.round(row.amount * 100) : 0), 0) / 100 : 0;
   const noun = incoming ? plural(count, 'поступление', 'поступления', 'поступлений') : plural(count, 'списание', 'списания', 'списаний');
   return `<article class="stat-card flow-card stat-${type}">
     <div class="flow-icon">${icon(incoming ? 'arrow-down-left' : 'arrow-up-right', 21)}</div>
-    <div class="flow-body"><span class="stat-label">${label}</span>${amountMarkup(value)}</div>
+    <div class="flow-body"><span class="stat-label">${label}</span>${amountMarkup(value)}${fromFamily > 0 ? `<span class="flow-transfer">В том числе от семьи: <span data-amount>${money(fromFamily)}</span></span>` : ""}</div>
     <div class="flow-activity">${activityBars(records, range, type)}<span class="flow-count">${count} ${noun}</span></div>
   </article>`;
 }
 
-function donutCategories(list) {
-  if (list.length <= 5) return list;
-  const amount = list.slice(4).reduce((total, item) => total + item.amount, 0);
-  return [...list.slice(0, 4), { name: 'Остальное', color: '#c5c6d3', amount }];
-}
-
-function donut(shown, sum) {
+function donut(shown, sum, type) {
+  const label = type === 'income' ? 'Доходы' : 'Расходы';
   let offset = 0;
   const segments = shown.map(item => {
     const share = item.amount / sum * 100;
@@ -76,11 +72,11 @@ function donut(shown, sum) {
     ? new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(sum) + ' ₽'
     : fullAmount;
   const size = Math.min(20, 177 / centerText.length);
-  return `<svg class="breakdown-donut" viewBox="0 0 184 184" role="img" aria-label="Расходы по категориям, всего ${fullAmount}" data-amount-label="Расходы по категориям, сумма скрыта">
+  return `<svg class="breakdown-donut" viewBox="0 0 184 184" role="img" aria-label="${label} по категориям, всего ${fullAmount}" data-amount-label="${label} по категориям, сумма скрыта">
     ${segments || '<circle cx="92" cy="92" r="72" stroke="#eeecf3" stroke-width="22" fill="none"/>'}
     <text x="92" y="85" text-anchor="middle" fill="#747482" font-family="inherit" font-size="12">Всего</text>
     <text data-amount x="92" y="108" text-anchor="middle" fill="#252438" font-family="inherit" font-size="${size}" font-weight="650" letter-spacing="-.7">${centerText}</text>
-    </svg><div class="donut-key">${shown.length ? shown.map(item => `<div class="key-item"><i class="key-swatch" style="background:${item.color}"></i><span class="key-name"></span><b>${Math.round(item.amount / sum * 100)}%</b></div>`).join('') : '<span class="empty-compact">Расходов пока нет</span>'}</div>`;
+    </svg><div class="donut-key"${shown.length > 6 ? ` tabindex="0" role="region" aria-label="Легенда: ${label.toLocaleLowerCase('ru-RU')}"` : ""}>${shown.length ? shown.map(item => `<div class="key-item"><span class="category-mark" style="--category-color:${item.color}">${icon(item.icon, 13)}</span><span class="key-name"></span><b>${Math.round(item.amount / sum * 100)}%</b></div>`).join('') : '<span class="empty-compact">' + (type === 'income' ? 'Доходов пока нет' : 'Расходов пока нет') + '</span>'}</div>`;
 }
 
 function categoryFor(row, family) {
@@ -99,10 +95,10 @@ function categoryKey(category, family) {
   return family ? JSON.stringify([category.id, category.name.normalize('NFKC').toLocaleLowerCase('ru')]) : category.id;
 }
 
-function expenseBreakdown(list, family) {
+function categoryBreakdown(list, family, type) {
   const sums = new Map();
   for (const row of list) {
-    if (row.type !== 'expense') continue;
+    if (row.type !== type) continue;
     const category = categoryFor(row, family);
     const key = categoryKey(category, family);
     if (!sums.has(key)) sums.set(key, { ...category, key, minor: 0 });
@@ -151,7 +147,7 @@ function backButton(label, action, handle) {
 }
 
 function updatePanel(view) {
-  const { dialog, panel, list, range, breakdown, family } = view;
+  const { dialog, panel, list, range, breakdown, family, breakdownType } = view;
   if (!panel) return;
   const focused = focusKey(document.activeElement);
   const position = dialog.scrollTop;
@@ -172,26 +168,27 @@ function updatePanel(view) {
     openPanel(view, { ...child, parent: panel }, button);
   };
   if (panel.type === 'categories') {
-    heading.textContent = 'Расходы по категориям';
-    if (!breakdown.length) body.append(element('p', 'За выбранный период расходов пока нет.'));
+    heading.textContent = breakdownType === 'income' ? 'Доходы по категориям' : 'Расходы по категориям';
+    if (!breakdown.length) body.append(element('p', breakdownType === 'income' ? 'За выбранный период доходов пока нет.' : 'За выбранный период расходов пока нет.'));
     for (const category of breakdown) {
       const row = element('button', '', 'detail-row');
       row.type = 'button';
       row.dataset.category = category.id;
       row.dataset.categoryKey = category.key;
-      const swatch = element('i', '', 'key-swatch');
-      swatch.style.backgroundColor = category.color;
+      const swatch = element('span', '', 'category-mark');
+      swatch.style.setProperty('--category-color', category.color);
+      swatch.innerHTML = icon(category.icon, 13);
       row.append(swatch, element('span', category.name, 'detail-name'), setAmount(element('b'), money(category.amount)));
       row.insertAdjacentHTML('beforeend', icon('chevron-right', 15));
       row.onclick = () => {
         if (family) childPanel({ type: 'operations', category: category.key, limit: 40 }, row);
-        else { dialog.close(); view.onCategory(category.id, range); }
+        else { dialog.close(); view.onCategory(category.id, range, breakdownType); }
       };
       body.append(row);
     }
   } else if (panel.type === 'operations') {
-    const rows = panel.category ? list.filter(row => row.type === 'expense' && categoryKey(categoryFor(row, family), family) === panel.category) : list;
-    heading.textContent = panel.category ? breakdown.find(category => category.key === panel.category)?.name || 'Расходы категории' : 'Все операции';
+    const rows = panel.category ? list.filter(row => row.type === breakdownType && categoryKey(categoryFor(row, family), family) === panel.category) : list;
+    heading.textContent = panel.category ? breakdown.find(category => category.key === panel.category)?.name || 'Операции категории' : 'Все операции';
     body.append(renderRows(rows, row => childPanel({ type: 'transaction', key: rowKey(row) }, document.activeElement), {
       family: true, categoryLookup: row => categoryFor(row, true), rowKey, limit: panel.limit,
     }));
@@ -261,9 +258,10 @@ export function renderOverview(container, {
   const chartRows = family ? inRange(balanceTransactions, range) : list;
   const opening = family ? Math.round(totals(balanceTransactions.filter(row => row.date < firstDay)).net * 100) : 0;
   const balance = family ? (opening + Math.round(totals(chartRows).net * 100)) / 100 : net;
-  const breakdown = expenseBreakdown(list, family);
-  Object.assign(view, { list, range, breakdown, family, onCategory });
-  const slices = donutCategories(breakdown);
+  const breakdownType = view.breakdownType || 'expense';
+  const breakdown = categoryBreakdown(list, family, breakdownType);
+  Object.assign(view, { list, range, breakdown, breakdownType, family, onCategory });
+  const donutTitle = breakdownType === 'income' ? 'Доходы по категориям' : 'Расходы по категориям';
   const selectOptions = Object.entries(overviewPeriods).map(([key,label]) => `<option value="${key}" ${key === period ? 'selected' : ''}>${label}</option>`).join('');
   const n = list.length;
   content.innerHTML = `<section class="stat-grid" aria-label="Итоги периода">
@@ -286,8 +284,13 @@ export function renderOverview(container, {
         <button class="panel-foot" id="${prefix}compare" data-ov="compare"><span>${icon('arrow-left-right',16)}Сравнить периоды</span>${icon('arrow-right',16)}</button>
       </section>
       <section class="panel expense-panel">
-        <header class="panel-head"><h2>Расходы по категориям</h2></header>
-        <div class="donut-body">${donut(slices, expense)}</div>
+        <header class="panel-head breakdown-head"><h2>${donutTitle}</h2>
+          <div class="breakdown-switch" role="group" aria-label="Тип операций на круговой диаграмме">
+            <button type="button" data-ov="breakdown-expense" aria-pressed="${breakdownType === 'expense'}">Расходы</button>
+            <button type="button" data-ov="breakdown-income" aria-pressed="${breakdownType === 'income'}">Доходы</button>
+          </div>
+        </header>
+        <div class="donut-body">${donut(breakdown, breakdownType === 'income' ? income : expense, breakdownType)}</div>
         <button class="panel-foot" id="${prefix}all-categories" data-ov="all-categories"><span>${icon('layers',16)}Все категории</span>${icon('arrow-right',16)}</button>
       </section>
     </div>
@@ -297,8 +300,15 @@ export function renderOverview(container, {
     </section>`;
   applyAmountPrivacy(content);
   content.querySelectorAll('.key-name').forEach((label, index) => {
-    label.textContent = slices[index].name;
+    label.textContent = breakdown[index].name;
   });
+  for (const type of ['expense', 'income']) {
+    content.querySelector('[data-ov=breakdown-' + type + ']').onclick = () => {
+      if (view.breakdownType === type) return;
+      view.breakdownType = type;
+      renderOverview(container, { transactions, balanceTransactions, period, anchor, family, onPeriodChange, onReports, onOperations, onTransaction, onCategory });
+    };
+  }
   renderBalanceChart(content.querySelector('[data-ov=balance-chart]'), chartRows, period, anchor, opening);
   const recent = content.querySelector('.recent-list');
   recent.append(renderRows(list, family
