@@ -379,7 +379,10 @@ export function renderReports(container, transactions, initial = {}) {
       render(dataset.rp);
     });
     if (focusAction) container.querySelector(`[data-rp="${focusAction}"]`)?.focus({ preventScroll: true });
-    initial.onChange?.({ period, anchor: new Date(anchor), previousAnchor: new Date(other), comparison, categoryType, threshold, expenseFocus });
+    const selection = { period, anchor: new Date(anchor), previousAnchor: new Date(other), comparison, categoryType, threshold, expenseFocus };
+    initial.onChange?.(selection);
+    // Initial rendering (including swipe previews) and refreshes are not choices.
+    if (focusAction) initial.onPreferencesChange?.(selection);
   }
 
   render();
