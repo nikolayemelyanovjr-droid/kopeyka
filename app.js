@@ -3,7 +3,7 @@ import { icon } from './icons.js?v=1.14.3';
 import { mountAmountVisibility } from './amount-privacy.js';
 import { overviewPeriods as periods, renderOverview } from './overview.js?v=20261216';
 import { openTransaction, renderHistory } from './transactions.js?v=20261216';
-import { renderReports } from './reports.js?v=20261216';
+import { renderReports } from './reports.js?v=20261222';
 import { recordUsage } from './usage.js';
 import { mountSyncPanel } from './sync-panel.js?v=1.14.3';
 import { getSyncStatus } from './sync-cloud.js';
@@ -13,7 +13,7 @@ import { getAccountSyncStatus, initAccountSync } from './account-sync.js';
 import { initAccountAvatar } from './account-avatar.js';
 import { renderAccount } from './account-panel.js?v=1.14.3';
 import { getFamilyState, getPersonalTransferFreshness, getPersonalTransferRows, initFamilySync, wakeFamilySync, sendTransfer } from './family-sync.js?v=20261216';
-import { renderFamily } from './family-panel.js?v=20261216';
+import { renderFamily } from './family-panel.js?v=20261222';
 
 import { mountSectionSwipe } from './section-swipe.js?v=3';
 
@@ -38,6 +38,39 @@ function visibleTransactions() {
   return activeAccountId ? personal.concat(getPersonalTransferRows()) : personal;
 }
 const state = { transactions: visibleTransactions(), period: 'month', anchor: new Date() };
+// Report view choices belong to this wallet and tab, not to the synced ledger.
+const reportPreferencesKey = 'kopeyka.report-view.v1.' +
+  (activeAccountId ? 'account.' + encodeURIComponent(activeAccountId) : 'guest');
+const reportDate = value =>
+  typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  dateKey(new Date(value + 'T12:00:00')) === value ? value : undefined;
+function loadReportPreferences() {
+  if (requiresLogin()) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(reportPreferencesKey));
+    const anchor = reportDate(saved?.anchor);
+    if (!anchor || !Object.hasOwn(periods, saved.period)) return null;
+    const previousAnchor = reportDate(saved.previousAnchor);
+    return {
+      period: saved.period, anchor, previousAnchor,
+      comparison: saved.comparison === 'custom' && previousAnchor ? 'custom' : 'previous',
+      categoryType: saved.categoryType === 'income' ? 'income' : 'expense',
+      expenseFocus: saved.expenseFocus === 'daily' ? 'daily' : 'all',
+      threshold: Number.isInteger(saved.threshold) && saved.threshold >= 1 && saved.threshold <= 1000000000
+        ? saved.threshold : undefined,
+    };
+  } catch { return null; }
+}
+let reportPreferences = loadReportPreferences();
+function rememberReportPreferences(next) {
+  if (requiresLogin() || getPage() !== 'reports') return;
+  reportPreferences = {
+    ...next, anchor: dateKey(next.anchor), previousAnchor: dateKey(next.previousAnchor),
+  };
+  try { sessionStorage.setItem(reportPreferencesKey, JSON.stringify(reportPreferences)); }
+  catch { /* Navigation still retains the view in memory. */ }
+}
+
 const todayFormat = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const phoneDateFormat = new Intl.DateTimeFormat('ru-RU', { weekday: 'short', day: 'numeric', month: 'long' });
 const uppercaseFirst = text => text[0].toUpperCase() + text.slice(1);
@@ -237,13 +270,17 @@ function renderPageHeader(page, intro, slot) {
   }
 }
 
-function renderSection(page, container) {
+function renderSection(page, container, preview = false) {
   if (page === 'account') {
     renderAccount(container, { openLegacySync: !activeAccountId && !requiresLogin() ? openSync : null });
   } else if (page === 'family') {
     renderFamily(container, {inviteCode, openAccount: openFamilyAccount, onInviteConsumed: consumeInvite});
   } else if (page === 'reports') {
-    return renderReports(container, state.transactions, { period: state.period, anchor: state.anchor, transferFreshness:getPersonalTransferFreshness() });
+    return renderReports(container, state.transactions, {
+      period: state.period, anchor: state.anchor, ...reportPreferences,
+      transferFreshness: getPersonalTransferFreshness(),
+      onPreferencesChange: preview ? undefined : rememberReportPreferences,
+    });
   } else if (page === 'operations') {
     const list = historyRange ? inRange(state.transactions, historyRange) : state.transactions;
     renderHistory(container, list, edit, historyCategory, historyType);
@@ -275,7 +312,7 @@ function renderPreview(page, pane) {
   }
   pane.append(garland.cloneNode(true), heading, content, foot);
   renderPageHeader(page, heading, phoneLayout.matches ? document.createElement('div') : tools);
-  renderSection(page, content);
+  renderSection(page, content, true);
 }
 
 let updatePersonalReport = null;
@@ -440,5 +477,5 @@ if (activeAccountId && !requiresLogin()) {
   initFamilySync();
 }
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=27').catch(error => console.warn('Офлайн-режим недоступен', error)));
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=28').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }
