@@ -228,7 +228,7 @@ function editVersion(prior, value, author = writerId()) {
   return { n, writer: author, value };
 }
 
-function capture(storage = localStorage, readOnly = false) {
+function capture(storage = localStorage, readOnly = false, deferQuota = false) {
   // The projection tracks what was actually visible, separately from remote
   // changes staged for application. An interrupted materialization is retryable.
   const receipts = new Set();
@@ -257,8 +257,14 @@ function capture(storage = localStorage, readOnly = false) {
   const ledger = combine(prior, changes);
   checkReferences(ledger);
   if (!readOnly) {
-    storeDelta(prior, ledger);
-    if (local.present || !projection) project(local.rows);
+    try {
+      storeDelta(prior, ledger);
+      if (local.present || !projection) project(local.rows);
+    } catch (error) {
+      // The persisted rows are still available. Let sync publish their validated
+      // union before retrying with mandatory local writes in applyLedger.
+      if (!deferQuota || error?.name !== "QuotaExceededError") throw error;
+    }
   }
   return { ledger, local };
 }
@@ -267,8 +273,8 @@ export function captureLegacyLedger(source) {
   return validateLedger(capture(source, true).ledger);
 }
 
-export function captureLedger() {
-  return validateLedger(capture().ledger);
+export function captureLedger({ deferQuota = false } = {}) {
+  return validateLedger(capture(localStorage, false, deferQuota).ledger);
 }
 
 export function applyLedger(data) {

@@ -5,6 +5,8 @@ import { getAccountName } from './account-sync.js';
 import { captureLedger, validateLedger, mergeLedgers } from './sync-ledger.js';
 import { customCategoryAppearance, getCategoryById, isFamilyTransfer } from './finance.js';
 import { createFamilyRealtime } from './family-realtime.js?v=13';
+import { walletFetch } from './wallet-transport.js';
+import { uploadEncryptedSlices, unconfirmedSlice } from './wallet-upload.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -17,7 +19,17 @@ const unreachable = timedOut => new Error(timedOut
   ? 'Сервис семейного бюджета не ответил вовремя. Приложение повторит проверку.'
   : 'Не удалось получить ответ от сервиса семейного бюджета. Приложение повторит проверку.');
 const empty = () => ({ group: null, members: [], transactions: [], transfers: [], archivedTransfers: [] });
-const readMethods = new Set(['family_head', 'family_state', 'family_transfers', 'family_member_transfers']);
+const readMethods = new Set(['family_head', 'family_state', 'family_state_part', 'family_state_slice', 'family_transfers', 'family_member_transfers']);
+const transferReads = new Set(['family_transfers', 'family_member_transfers']);
+const ANDROID = globalThis.location?.origin === 'https://appassets.androidplatform.net';
+const PART_SIZE = 8192;
+const MAX_STATE_LENGTH = PART_SIZE * 8192;
+const disconnected = () => !ANDROID && navigator.onLine === false;
+let preferParts = ANDROID;
+let downloadSize = ANDROID ? 2048 : PART_SIZE;
+const smallerSlice = Symbol('smallerSlice');
+const partsUnavailable = new Error('Сервис семьи не поддерживает передачу по частям.');
+const retryInParts = new Error('Не удалось получить семейные данные целиком.');
 const signal = 'kopeyka.family.cache-generation.v1';
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const moneyLimit = 99999999999900;
@@ -25,6 +37,11 @@ const validDay = date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(
 const events = () => window.dispatchEvent(new Event('kopeyka:family-changed'));
 let view = empty(), personal = [], phase = 'idle', errorText = '', head = null;
 let lastVerifiedAt = 0, lastReceiptsAt = 0;
+let currentStep = '';
+function step(label) {
+  currentStep = label;
+  if (phase === 'syncing') window.dispatchEvent(new CustomEvent('kopeyka:family-progress', { detail: label }));
+}
 let ownProjection = null, previewTimer;
 let ready = false, bound = null, force = true, dirty = true, timer, due = Infinity, tail = Promise.resolve(), refresh = null;
 let refreshAgain = false;
@@ -145,41 +162,166 @@ function parseCode(input) {
   if (v !== 'KF1' || extra.length || !uuid(gid) || !/^[A-Za-z0-9_-]{43}$/.test(seed) || !/^[A-Za-z0-9_-]{43}$/.test(key) || bytes(seed,43).length !== 32 || bytes(key,43).length !== 32) throw new Error('Проверьте код приглашения.');
   return { gid, seed, key };
 }
-async function rpc(ctx, name, args = {}) {
+async function rpc(ctx, name, args = {}, splitOnFailure = false) {
   const service = new URL(SUPABASE_URL);
   if (service.protocol !== 'https:' || service.username || service.password || service.origin + '/' !== service.href || !SUPABASE_KEY) throw new Error('Сервис аккаунтов ещё не настроен.');
+  const slice = name === 'family_state_slice';
+  const writeSlice = name === 'family_publish_slice';
+  const part = slice || writeSlice || name === 'family_state_part' || name === 'family_publish_part';
+  const read = readMethods.has(name);
+  // Keep the entire Android sync on the same HTTPS stack. A WebView timeout
+  // fetching even one small receipt page used to block the rest of the exchange.
+  const native = part || name === 'family_head' || transferReads.has(name) ||
+    (name === 'family_publish' && args.p_data.ciphertext.length <= PART_SIZE);
   let renewed = false, refreshAuth = false, networkRetry = false;
   for (;;) {
-    guard(ctx); if (navigator.onLine === false) throw offline();
+    guard(ctx);
     const session = await ensureAccountSession(refreshAuth); refreshAuth = false; guard(ctx);
     if (session?.uid !== ctx.uid || !session.accessToken) throw switched();
-    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20000);
+    const deadline = transferReads.has(name) || name === 'family_head' ? 5000 : splitOnFailure || slice ? 10000 : 20000;
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), deadline);
     try {
-      const response = await fetch(service.origin + '/rest/v1/rpc/' + name, { method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store', signal: controller.signal,
-        headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + session.accessToken, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(args) });
+      const url = service.origin + '/rest/v1/rpc/' + name;
+      const options = { method: 'POST', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store', signal: controller.signal,
+        headers: { apikey: SUPABASE_KEY, Authorization: 'Bearer ' + session.accessToken, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(args) };
+      const response = native ? await walletFetch(url, options, read && networkRetry) : await fetch(url, options);
       guard(ctx);
-      if (response.status === 401 && !renewed) { renewed = true; refreshAuth = true; continue; }
+      if (response.status === 401 && !renewed) { renewed = true; refreshAuth = guard(ctx).accessToken === session.accessToken; continue; }
       if (!response.ok) {
+        if (writeSlice && response.status === 404) throw new Error('Сервер не поддерживает отправку малыми частями.');
+        if (writeSlice && [408,500,502,503,504].includes(response.status)) return unconfirmedSlice;
+        if (part && response.status === 404) throw partsUnavailable;
+        if ([408,413,500,502,503,504].includes(response.status)) {
+          if (splitOnFailure) throw retryInParts;
+          if (name === 'family_publish' && args.p_data?.ciphertext?.length > PART_SIZE) preferParts = true;
+          if (read) throw new TypeError('Family read interrupted');
+          throw unreachable(true);
+        }
         if (response.status === 401) throw new Error('Сессия истекла. Войдите в аккаунт ещё раз.');
         if (name === 'family_update_profile' && response.status === 403) throw forbidden();
         if (name === 'family_join') throw new Error('Приглашение недействительно, уже использовано или срок истёк.');
         if (name === 'family_transfer') throw new Error('Перевод не подтверждён. Проверьте участников, сумму и историю.');
         throw new Error('Действие недоступно. Обновите семейный бюджет и проверьте свои права.');
       }
-      const result = await response.json(); guard(ctx); return result;
+      const text = await response.text();
+      guard(ctx);
+      if (native && text.length > 12288) throw corrupt();
+      return JSON.parse(text);
     } catch (e) {
       guard(ctx);
-      if (e instanceof TypeError || e.name === 'AbortError') {
-        if (readMethods.has(name) && !networkRetry && navigator.onLine !== false) {
+      if (e instanceof TypeError || e instanceof SyntaxError || e.name === 'AbortError' || controller.signal.aborted) {
+        if (writeSlice) return unconfirmedSlice;
+        if (splitOnFailure) throw retryInParts;
+        if (slice && args.p_size > 1024) return smallerSlice;
+        if (name === 'family_publish' && args.p_data?.ciphertext?.length > PART_SIZE) preferParts = true;
+        if (read && !networkRetry && !disconnected()) {
           networkRetry = true;
           await new Promise(resolve => setTimeout(resolve, 350));
           continue;
         }
-        throw navigator.onLine === false ? offline() : unreachable(e.name === 'AbortError');
+        if (transferReads.has(name)) throw Object.assign(unreachable(controller.signal.aborted), { code: 'RECEIPTS_UNAVAILABLE' });
+        if (navigator.onLine === false) throw offline();
+        if (part) throw new Error((read ? 'Загрузка' : 'Отправка') + ' семейных данных прервалась на части ' +
+          (args.p_index + 1) + '. Приложение повторит проверку.');
+        throw unreachable(e.name === 'AbortError');
       }
       throw e;
     } finally { clearTimeout(timeout); }
   }
+}
+
+// Never combine pages belonging to different families or revisions. The server
+// checks current membership on every call; only a complete state is decrypted.
+async function readFamilyState(ctx) {
+  step('Загружаем семейный бюджет');
+  if (!preferParts) {
+    try { return await rpc(ctx, 'family_state', {}, true); }
+    catch (error) { if (error !== retryInParts) throw error; }
+  }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let first;
+    const pieces = [];
+    for (let offset = 0; offset < MAX_STATE_LENGTH;) {
+      const size = downloadSize, index = offset / size;
+      const slice = size < PART_SIZE;
+      if (first) step('Загружаем бюджет · ' + (index + 1) + ' из ' + Math.ceil(first.total / size));
+      else if (size === 1024) step('Повторяем загрузку бюджета меньшими частями');
+      let page;
+      try {
+        const args = { p_family: first?.family_id ?? null, p_expected: first?.rev ?? 0, p_index: index };
+        page = slice ? await rpc(ctx, 'family_state_slice', { ...args, p_size: size })
+          : await rpc(ctx, 'family_state_part', args);
+      } catch (error) {
+        if (error !== partsUnavailable) throw error;
+        if (slice) {
+          downloadSize = PART_SIZE;
+          if (first) break;
+          continue;
+        }
+        preferParts = false;
+        return rpc(ctx, 'family_state');
+      }
+      guard(ctx);
+      if (page === smallerSlice) {
+        downloadSize = 1024;
+        continue;
+      }
+      if (page === null) return null;
+      if (!uuid(page?.family_id) || !revOK(page.rev) || !page.rev) throw corrupt();
+      if (first && (page.family_id !== first.family_id || page.rev !== first.rev)) break;
+      first ??= page;
+      if (!Number.isSafeInteger(page.total) || page.total < 1 || page.total > MAX_STATE_LENGTH ||
+          first.total !== page.total || typeof page.part !== 'string' ||
+          page.part.length !== Math.min(size, first.total - offset)) throw corrupt();
+      pieces.push(page.part);
+      offset += page.part.length;
+      if (offset === first.total) {
+        let raw;
+        try { raw = JSON.parse(pieces.join('')); } catch { throw corrupt(); }
+        if (raw?.family_id !== first.family_id || raw.rev !== first.rev) throw corrupt();
+        preferParts = true;
+        return raw;
+      }
+    }
+  }
+  throw new Error('Семейный бюджет менялся во время загрузки. Повторите обновление.');
+}
+
+// Only the already encrypted, filtered projection is split. In particular a
+// transfer command never enters this path. An ambiguous write waits for a new read.
+async function publishProjection(ctx, gid, expected, box) {
+  if (ANDROID) {
+    return uploadEncryptedSlices(box, expected, {
+      send: args => rpc(ctx, 'family_publish_slice', { p_family: gid, ...args }),
+      readBack: async () => {
+        const raw = await readFamilyState(ctx);
+        guard(ctx);
+        if (raw?.family_id !== gid) throw switched();
+        checkFamily(raw, ctx.uid);
+        return raw.members.find(m => m.uid === ctx.uid);
+      },
+      progress: label => { guard(ctx); step(label); },
+      failure: message => new Error(message)
+    });
+  }
+  const { iv, ciphertext } = box;
+  step('Отправляем операции семьи');
+  if (!preferParts || ciphertext.length <= PART_SIZE) {
+    return rpc(ctx, 'family_publish', { p_family: gid, p_expected: expected, p_data: box });
+  }
+  const bytes = await crypto.subtle.digest('SHA-256', encoder.encode(ciphertext));
+  const digest = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, '0')).join('');
+  for (let start = 0; start < ciphertext.length; start += PART_SIZE) {
+    step('Отправляем операции · ' + (start / PART_SIZE + 1) + ' из ' + Math.ceil(ciphertext.length / PART_SIZE));
+    const saved = await rpc(ctx, 'family_publish_part', {
+      p_family: gid, p_expected: expected, p_iv: iv, p_digest: digest, p_index: start / PART_SIZE,
+      p_total: ciphertext.length, p_chunk: ciphertext.slice(start, start + PART_SIZE)
+    });
+    guard(ctx);
+    if (saved === 0 || start + PART_SIZE >= ciphertext.length) return saved;
+    if (saved !== -1) throw corrupt();
+  }
+  throw corrupt();
 }
 
 // Only the shareable projection is ever encrypted with a group key. A member can
@@ -212,7 +354,7 @@ function checkMoves(rows, uid, gid) {
   return rows;
 }
 async function readMoves(ctx, gid = '') {
-  const all = [], pageSize = 1000;
+  const all = [], pageSize = 24;
   let cursor;
   for (;;) {
     const args = { p_limit: pageSize };
@@ -236,6 +378,16 @@ function dayTotals(moves, gid, uid) {
     amounts.set(key, sum);
   }
   return [...amounts.keys()].sort().map(key => { const [date, type] = key.split(':'); return { date, type, minor: amounts.get(key) }; });
+}
+async function availableMoves(ctx, gid) {
+  step(gid ? 'Проверяем переводы семьи' : 'Проверяем личные переводы');
+  try { return await readMoves(ctx, gid); }
+  catch (error) {
+    guard(ctx);
+    // Permission, account and validation errors must never be treated as an empty page.
+    if (error.code !== 'RECEIPTS_UNAVAILABLE') throw error;
+    return null;
+  }
 }
 function readProjection(raw) {
   if (raw?.v !== 1 || typeof raw.alias !== 'string' || typeof raw.label !== 'string' || !Array.isArray(raw.archive)) throw corrupt();
@@ -269,6 +421,7 @@ export function getFamilyState() {
   const ctx = account();
   const accessible = ctx && bound === ctx.code;
   return { uid: ctx?.uid || null, phase: accessible ? phase : 'idle', error: accessible ? errorText : '',
+    progress: accessible && phase === 'syncing' ? currentStep : '',
     lastVerifiedAt: accessible ? lastVerifiedAt : 0, ...clone(accessible ? view : empty()) };
 }
 export function getPersonalTransferFreshness() {
@@ -373,7 +526,9 @@ async function save(ctx, next, ownMoves, h, gen, ownLedger = null, verified = fa
       await cache(ctx, { gid: id, rev, generation: gen, box }, gen, slot); guard(ctx);
     }
   } else if (!group) await cache(ctx, null, gen, ctx.uid + '/profile');
-  const serialized = JSON.stringify(data);
+  // Persist the transition from a partial refresh to a verified one even when
+  // the transfer list turns out to be identical.
+  const serialized = JSON.stringify([verified, data]);
   if (serialized !== lastCached) {
     const box = await seal(await ownKey(ctx), 'cache:' + ctx.uid, { ...data, verifiedAt: verified ? Date.now() : lastVerifiedAt, receiptsAt: lastReceiptsAt }); guard(ctx);
     await cache(ctx, { gid: h?.family_id || null, rev: h?.rev || 0, generation: gen, box }, gen);
@@ -398,6 +553,8 @@ function checkFamily(raw, uid) {
 }
 async function exchange(ctx, full) {
   let h, headError;
+  step('Проверяем версию семейного бюджета');
+  if (full || dirty) setStatus('syncing');
   try { h = checkHead(await rpc(ctx, 'family_head')); }
   catch (error) { guard(ctx); headError = error; }
   guard(ctx);
@@ -406,9 +563,10 @@ async function exchange(ctx, full) {
   // A transfer is already committed by the sender. The recipient's own
   // receipts must not depend on fetching or publishing a family projection.
   const receiptGeneration = generation();
-  const ownMoves = await readMoves(ctx); guard(ctx);
+  const receipts = await availableMoves(ctx); guard(ctx);
+  const ownMoves = receipts ?? personal;
   if (generation() !== receiptGeneration) throw new Error('Состав семьи изменился. Обновите бюджет.');
-  lastReceiptsAt = Date.now();
+  if (receipts) lastReceiptsAt = Date.now();
   if (!same(ownMoves, personal)) {
     try { await save(ctx, view, ownMoves, head, receiptGeneration, ownProjection); }
     catch (error) {
@@ -417,29 +575,38 @@ async function exchange(ctx, full) {
       // The confirmed receipts remain visible even if offline caching fails.
     }
   }
-  if (headError) throw headError;
+  if (headError) {
+    step('Проверяем версию семейного бюджета');
+    throw headError;
+  }
   if (view.group && view.group.id !== h?.family_id) await invalidate(ctx);
   let gen = generation();
   if (!h) {
-    await save(ctx, empty(), ownMoves, null, gen, null, true); return;
+    await save(ctx, empty(), ownMoves, null, gen, null, !!receipts);
+    return receipts ? '' : 'Не удалось проверить личные переводы. Повторим автоматически.';
   }
   for (let attempt = 0; attempt < 5; attempt++) {
-    const raw = await rpc(ctx, 'family_state');
+    setStatus('syncing');
+    const raw = await readFamilyState(ctx);
     if (!raw) {
       if (view.group) await invalidate(ctx);
       gen = generation();
-      await save(ctx, empty(), ownMoves, null, gen, null, true); return;
+      await save(ctx, empty(), ownMoves, null, gen, null, !!receipts);
+      return receipts ? '' : 'Не удалось проверить личные переводы. Повторим автоматически.';
     }
     const ids = checkFamily(raw, ctx.uid), gid = raw.family_id;
     if (view.group && (view.group.id !== gid || view.members.some(m => !ids.has(m.id)))) { await invalidate(ctx); gen = generation(); }
+    step('Проверяем ключ семьи');
     const wrapped = await open(await ownKey(ctx), wrapLabel(gid, ctx.uid), raw.wrapped_key, 16384);
     if (wrapped?.v !== 1 || typeof wrapped.alias !== 'string' || typeof wrapped.label !== 'string') throw corrupt();
     const groupKey = await keyFor(wrapped.key), members = [];
+    step('Проверяем операции участников');
     for (const m of raw.members) {
       const doc = m.rev ? readProjection(await open(groupKey, projectLabel(gid, m.uid, m.rev), m.data, 4194304)) : null;
       members.push({ uid: m.uid, rev: m.rev, doc });
     }
-    const groupMoves = await readMoves(ctx, gid); guard(ctx);
+    guard(ctx);
+    step('Проверяем профиль семьи');
     const mine = members.find(m => m.uid === ctx.uid);
     const label = alias(wrapped.label, '') || members.find(m => m.uid === raw.owner_id)?.doc?.label || members.find(m => m.doc?.label)?.doc.label || 'Семья';
     let profile = await readProfile(raw, groupKey);
@@ -455,12 +622,15 @@ async function exchange(ctx, full) {
         verifiedHead.rev++;
       }
     }
-    const local = projectionLedger(captureLedger());
+    step('Объединяем операции');
+    const local = projectionLedger(captureLedger({ deferQuota: true }));
     const ledger = mine.doc ? projectionLedger(mergeLedgers(local, mine.doc.ledger)) : local;
-    const next = { v: 1, alias: alias(wrapped.alias, fallbackName(ctx.uid)), label: alias(profile.name, label), ledger, archive: dayTotals(ownMoves, gid, ctx.uid) };
+    // Historical transfer totals must not be erased by an interrupted receipt fetch.
+    const archive = receipts ? dayTotals(receipts, gid, ctx.uid) : mine.doc?.archive ?? [];
+    const next = { v: 1, alias: alias(wrapped.alias, fallbackName(ctx.uid)), label: alias(profile.name, label), ledger, archive };
     if (!same(next, mine.doc)) {
       const box = await seal(groupKey, projectLabel(gid, ctx.uid, mine.rev + 1), next, 4194304);
-      const rev = await rpc(ctx, 'family_publish', { p_family: gid, p_expected: mine.rev, p_data: box });
+      const rev = await publishProjection(ctx, gid, mine.rev, box);
       if (rev === 0) continue;
       if (rev !== mine.rev + 1) throw corrupt();
       mine.doc = next;
@@ -469,10 +639,26 @@ async function exchange(ctx, full) {
       verifiedHead.rev++; schedule(350);
     }
     const group = { id: gid, ownerId: raw.owner_id, creatorId: raw.creator_id || null, ...profile };
-    await save(ctx, format(group, members, groupMoves), ownMoves, verifiedHead, gen, ledger, true);
+    // Transfers affect the display, never the projection we send to other members.
+    // Keep confirmed rows from this group while its history is temporarily unavailable.
+    const groupMoves = await availableMoves(ctx, gid); guard(ctx);
+    const display = format(group, members, groupMoves ?? ownMoves.filter(row => row.family_id === gid));
+    if (!groupMoves && view.group?.id === gid) {
+      const known = new Map(view.transfers.map(row => [row.id, row]));
+      for (const row of display.transfers) known.set(row.id, row);
+      display.transfers = [...known.values()].sort((a,b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    }
+    const complete = !!(receipts && groupMoves);
+    step('Сохраняем семейный бюджет на устройстве');
+    await save(ctx, display, ownMoves, verifiedHead, gen, ledger, complete);
+    if (!complete) head = null;
     // A transfer can commit after we read receipts but before family_state.
     // Never use that later revision to skip our next personal probe.
     if (receiptsMayHaveChanged) { head = null; schedule(350); }
+    if (!complete) {
+      if (!receipts && groupMoves) return 'Операции обновлены. Не удалось проверить личные переводы. Повторим автоматически.';
+      return 'Операции обновлены. Историю переводов пока не удалось проверить. Повторим автоматически.';
+    }
     return;
   }
   throw new Error('Семейный бюджет менялся на другом устройстве. Повторите обновление.');
@@ -480,7 +666,7 @@ async function exchange(ctx, full) {
 function previewLocal() {
   const ctx = account();
   if (!ctx || bound !== ctx.code || !view.group || !ownProjection) return;
-  const shareable = projectionLedger(mergeLedgers(ownProjection, projectionLedger(captureLedger())));
+  const shareable = projectionLedger(mergeLedgers(ownProjection, projectionLedger(captureLedger({ deferQuota: true }))));
   if (same(ownProjection, shareable)) return;
   ownProjection = shareable;
   const doc = { ledger: shareable, archive: [] };
@@ -499,10 +685,27 @@ function session() {
   }
 }
 async function synchronize(ctx, full) {
-  const epoch = localEpoch;
   try {
-    await exchange(ctx, full); guard(ctx);
-    if (epoch === localEpoch) { dirty = false; force = false; } else schedule(120);
+    // The personal wallet can finish merging while a family download is in flight.
+    // Do not mark the family up to date until that change has been included.
+    for (let pass = 0; ; pass++) {
+      const epoch = localEpoch;
+      const warning = await exchange(ctx, full || pass > 0);
+      guard(ctx);
+      if (epoch === localEpoch) {
+        if (warning) {
+          dirty = false; force = true;
+          setStatus('partial', warning);
+          return getFamilyState();
+        }
+        break;
+      }
+      if (pass >= 2) {
+        schedule(120);
+        throw new Error('В кошельке появились новые изменения. Повторяем обновление семьи.');
+      }
+    }
+    dirty = false; force = false;
     lastVerifiedAt = Date.now();
     // Same head still confirms the last receipts when the group cache is current.
     lastReceiptsAt = lastVerifiedAt;
@@ -511,15 +714,18 @@ async function synchronize(ctx, full) {
     return getFamilyState();
   } catch (e) {
     guard(ctx); force = true;
-    setStatus(navigator.onLine === false ? 'offline' : 'error', e.message);
-    throw e;
+    const message = e?.name === 'QuotaExceededError' ? 'Не хватает места на устройстве. Не очищайте данные «Копейки».'
+      : e.message || 'Не удалось завершить синхронизацию семьи.';
+    const reason = currentStep ? currentStep + '. ' + message : message;
+    setStatus(navigator.onLine === false ? 'offline' : 'error', reason);
+    throw new Error(reason);
   }
 }
 export function syncFamilyNow() {
   session(); let ctx;
   try { ctx = context(); } catch (e) { return Promise.reject(e); }
   force = true;
-  if (!view.group && !lastVerifiedAt && navigator.onLine !== false) setStatus('syncing');
+  if (!view.group && !lastVerifiedAt && !disconnected()) setStatus('syncing');
   // An in-flight probe may have read the family before the user tapped Refresh.
   return refresh ? queue(() => synchronize(ctx, true)) : requestRefresh(ctx);
 }
@@ -531,7 +737,7 @@ function requestRefresh(ctx) {
   });
   return refresh;
 }
-function canRefresh() { return ready && !document.hidden && navigator.onLine !== false; }
+function canRefresh() { return ready && !document.hidden && !disconnected(); }
 function schedule(delay = 200) {
   if (!canRefresh() || !account()) return;
   const when = Date.now() + delay;
@@ -585,7 +791,7 @@ export function updateFamilyProfile({ familyId, name, description = '', expected
     if (!uuid(familyId) || !revOK(expectedRevision) || expectedRevision >= Number.MAX_SAFE_INTEGER) throw new Error('Обновите профиль семьи.');
     if (view.group?.id !== familyId || view.group.creatorId !== ctx.uid) throw forbidden();
     const gen = generation();
-    const raw = await rpc(ctx, 'family_state');
+    const raw = await readFamilyState(ctx);
     if (!raw || raw.family_id !== familyId || raw.creator_id !== ctx.uid) { await refreshAfter(ctx); throw forbidden(); }
     checkFamily(raw, ctx.uid);
     const wrapper = await open(await ownKey(ctx), wrapLabel(familyId, ctx.uid), raw.wrapped_key, 16384);
@@ -609,7 +815,7 @@ export function updateFamilyProfile({ familyId, name, description = '', expected
 }
 export function createFamilyInvite() {
   return action(async ctx => {
-    const gid = currentGroup(), raw = await rpc(ctx, 'family_state');
+    const gid = currentGroup(), raw = await readFamilyState(ctx);
     checkFamily(raw, ctx.uid); if (raw.family_id !== gid) throw new Error('Семья изменилась. Обновите список.');
     const wrap = await open(await ownKey(ctx), wrapLabel(gid, ctx.uid), raw.wrapped_key, 16384);
     const seed = nonce(), token = await inviteToken(wrap.key, gid, seed);
@@ -666,6 +872,7 @@ export function initFamilySync() {
   ready = true; session();
   const change = () => {
     dirty = true; localEpoch++; schedule();
+    if (view.group && phase === 'ok') setStatus('pending');
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => { try { previewLocal(); } catch { /* The next verified exchange reports validation errors. */ } }, 80);
   };
@@ -681,7 +888,8 @@ export function initFamilySync() {
   for (const event of ['online','focus','pageshow','kopeyka:android-resume']) window.addEventListener(event, wakeFamilySync);
   window.addEventListener('pagehide', realtime.stop);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) wakeFamilySync(); else realtime.stop(); });
-  setInterval(() => { realtime.start(); schedule(40); }, 20000);
-  if (account() && navigator.onLine === false) setStatus('offline', 'Нет подключения к сети.');
+  // A slow download should not queue another full refresh behind itself.
+  setInterval(() => { realtime.start(); if (!refresh) schedule(40); }, 20000);
+  if (account() && disconnected()) setStatus('offline', 'Нет подключения к сети.');
   wakeFamilySync();
 }

@@ -271,13 +271,18 @@ export function renderAccount(container, { openLegacySync } = {}) {
     const network = root.querySelector('.ac-network');
     if (!network) return;
     const state = getAccountSyncStatus();
-    const online = navigator.onLine && state.phase !== 'offline';
+    const online = state.phase === 'ok' || (navigator.onLine && state.phase !== 'offline');
     network.textContent = online ? 'В сети' : 'Без сети';
     network.classList.toggle('ac-offline', !online);
-    root.querySelector('.ac-phase').textContent = statusLabels[state.phase] || 'Ожидает синхронизации';
+    root.querySelector('.ac-phase').textContent = state.progress || statusLabels[state.phase] || 'Ожидает синхронизации';
     const date = state.lastSync ? new Date(state.lastSync) : null;
-    root.querySelector('.ac-sync-time').textContent = date && Number.isFinite(date.getTime())
-      ? 'Последнее обновление — ' + lastSyncDate.format(date) : '';
+    const checked = state.lastCheck ? new Date(state.lastCheck) : null;
+    const timestamps = [];
+    if (date && Number.isFinite(date.getTime())) timestamps.push('Последнее обновление — ' + lastSyncDate.format(date));
+    if (checked && (!date || lastSyncDate.format(checked) !== lastSyncDate.format(date))) {
+      timestamps.push('Проверено — ' + lastSyncDate.format(checked));
+    }
+    root.querySelector('.ac-sync-time').textContent = timestamps.join('. ');
     const error = root.querySelector('.ac-sync-error');
     error.hidden = !state.error;
     error.textContent = state.error || '';

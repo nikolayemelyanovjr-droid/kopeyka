@@ -1,5 +1,6 @@
 import { SUPABASE_KEY, SUPABASE_URL } from './account-config.js';
 import { accountSelectionKey, activateAccount, activeAccountId, isAccountLocked, lockAccount } from './account-scope.js';
+import { walletFetch } from './wallet-transport.js';
 
 const STATE = 'kopeyka.account.auth.v1';
 const NOTICE = 'kopeyka.account.confirmation.v1';
@@ -7,6 +8,7 @@ const METADATA = 'kopeyka_wallet_v1';
 const PROFILE_SEED = 'kopeyka_profile_seed_v1';
 const REDIRECT = 'https://nikolayemelyanovjr-droid.github.io/kopeyka/';
 const MUTEX = 'kopeyka.account.auth-mutation.v1';
+const REFRESH = 'token?grant_type=refresh_token';
 const enc = new TextEncoder();
 const safe = (text, code) => new AuthError(text, code);
 class AuthError extends Error {
@@ -14,6 +16,11 @@ class AuthError extends Error {
     super(message);
     this.code = code;
   }
+}
+// Only this module creates AuthError, using local strings. Never show a
+// transport exception, a server message or part of a token in the sync panel.
+export function sessionErrorMessage(error) {
+  return error instanceof AuthError ? error.message : 'Не удалось обновить вход в аккаунт.';
 }
 let refreshPromise;
 
@@ -144,7 +151,10 @@ function persist(s) {
   const prior = read();
   s.rotation = prior?.sessionId === s.sessionId ? (prior.rotation || 0) + 1 : 0;
   try { localStorage.setItem(STATE, JSON.stringify(s)); }
-  catch { throw safe('Не удалось сохранить вход. Проверьте свободное место и доступ к хранилищу.'); }
+  catch (error) {
+    if (error?.name === 'QuotaExceededError') throw safe('Не удалось сохранить вход. Проверьте свободное место, не очищая данные «Копейки».');
+    throw safe('Не удалось записать данные входа в хранилище приложения.');
+  }
 }
 function changed() { window.dispatchEvent(new Event('kopeyka:account-auth-changed')); }
 function cleanReload() {
@@ -185,19 +195,35 @@ function authError(status, data) {
 }
 async function request(path, { method = 'POST', body, token, keepalive = false } = {}) {
   const origin = config();
+  const refreshing = path === REFRESH;
   const headers = { apikey: SUPABASE_KEY, Accept: 'application/json' };
   if (body) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = 'Bearer ' + token;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20000);
   try {
-    const response = await fetch(origin + '/auth/v1/' + path, {
+    // The Android wallet transport can renew an existing session, but never
+    // receives a password or any other account management request.
+    const send = refreshing ? walletFetch : fetch;
+    const response = await send(origin + '/auth/v1/' + path, {
       method, headers, body: body && JSON.stringify(body), keepalive, credentials: 'omit',
       cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error', signal: controller.signal
     });
+    if (refreshing && !response.ok) {
+      if (response.status === 429) throw safe('Слишком много попыток обновить вход. Повторите позже.');
+      if ([400, 401, 403].includes(response.status)) throw safe('Сервер отклонил обновление входа. Проверьте сессию аккаунта.');
+      throw safe('Сервис аккаунтов временно не может обновить вход. Повторите позже.');
+    }
     let result = null;
     if (response.status !== 204) {
-      try { result = await response.json(); } catch { /* No server-provided text is surfaced. */ }
+      try { result = await response.json(); }
+      catch (error) {
+        if (refreshing) {
+          if (controller.signal.aborted || error?.name === 'AbortError') throw error;
+          if (error?.name === 'SyntaxError') throw safe('Получен неполный или некорректный ответ при обновлении входа.');
+          throw safe('Загрузка ответа при обновлении входа прервалась. Нажмите «Обновить».');
+        }
+      }
     }
     if (!response.ok) {
       // Resend uses the same acknowledgement for unknown and already verified addresses.
@@ -208,6 +234,10 @@ async function request(path, { method = 'POST', body, token, keepalive = false }
     return result;
   } catch (error) {
     if (error instanceof AuthError) throw error;
+    if (refreshing && (controller.signal.aborted || error?.timeout || error?.name === 'AbortError')) {
+      throw safe('Время ожидания ответа при обновлении входа истекло. Проверьте соединение и нажмите «Обновить».');
+    }
+    if (refreshing && error?.readingBody) throw safe('Загрузка ответа при обновлении входа прервалась. Нажмите «Обновить».');
     throw safe('Не удалось связаться с сервисом аккаунтов. Проверьте соединение.');
   } finally { clearTimeout(timer); }
 }
@@ -216,12 +246,13 @@ async function signin(email, keys) {
 }
 function session(reply, email, code, name, id) {
   const user = reply?.user;
-  if (typeof user?.id !== 'string' || !user.id || user.id.length > 256 || emailInput(user.email) !== email ||
+  if (typeof user?.id !== 'string' || !user.id || user.id.length > 256 || typeof user.email !== 'string' ||
       typeof reply.access_token !== 'string' || !reply.access_token || typeof reply.refresh_token !== 'string' || !reply.refresh_token) {
-    throw safe('Сервис не подтвердил данные аккаунта.');
+    throw safe('Сервис вернул неполный ответ с данными входа.');
   }
+  if (emailInput(user.email) !== email) throw safe('Ответ сервиса относится к другому аккаунту.');
   const expiresAt = reply.expires_at ? Number(reply.expires_at) * 1000 : Date.now() + Number(reply.expires_in) * 1000;
-  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw safe('Сервис вернул недействительный срок входа.');
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw safe('Срок входа недействителен. Проверьте дату и время на устройстве.');
   return {
     v: 1, uid: user.id, email, name,
     accessToken: reply.access_token, refreshToken: reply.refresh_token, expiresAt, code, sessionId: id || base64(random(16))
@@ -371,10 +402,11 @@ export function ensureAccountSession(force = false) {
         // Another tab may already have redeemed this one-use refresh token.
         if (s.accessToken !== start.accessToken && s.expiresAt > Date.now() + 5000) return publicState(s);
         if (!force && s.expiresAt > Date.now() + 60000) return publicState(s);
-        const reply = await request('token?grant_type=refresh_token', { body: { refresh_token: s.refreshToken } });
+        const reply = await request(REFRESH, { body: { refresh_token: s.refreshToken } });
         check(st);
         const updated = session(reply, s.email, s.code, s.name || '', s.sessionId);
-        if (updated.uid !== s.uid || read()?.refreshToken !== s.refreshToken) throw safe('Вход изменился в другой вкладке. Повторите запрос.');
+        if (updated.uid !== s.uid) throw safe('Ответ сервиса относится к другому аккаунту.');
+        if (read()?.refreshToken !== s.refreshToken) throw safe('Вход изменился в другой вкладке. Повторите запрос.');
         await persistRotation(updated);
         check(st);
         return publicState(updated);

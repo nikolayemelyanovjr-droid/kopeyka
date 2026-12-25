@@ -477,5 +477,5 @@ if (activeAccountId && !requiresLogin()) {
   initFamilySync();
 }
 if ('serviceWorker' in navigator && location.hostname !== 'appassets.androidplatform.net') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=28').catch(error => console.warn('Офлайн-режим недоступен', error)));
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js?v=34').catch(error => console.warn('Офлайн-режим недоступен', error)));
 }

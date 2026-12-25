@@ -1,12 +1,12 @@
 const cachePrefix = 'kopeyka-shell-';
-const cacheName = cachePrefix + 'v28';
+const cacheName = cachePrefix + 'v34';
 const scope = self.registration.scope;
 const shell = [
   'index.html',
   'styles.css?v=5',
   'christmas.css?v=21',
   'christmas.js?v=23',
-  'app.js?v=19',
+  'app.js?v=1.14.13',
   'amount-privacy.js',
   'section-swipe.js?v=3',
   'overview.js?v=20261216',
@@ -22,13 +22,15 @@ const shell = [
   'account-scope.js',
   'account-auth.js',
   'account-sync.js',
+  'wallet-transport.js',
+  'wallet-upload.js',
   'account-avatar.js',
   'account-panel.js?v=1.14.3',
   'account.css',
   'family-sync.js?v=20261216',
   'family-realtime.js?v=13',
   'family-panel.js?v=20261222',
-  'family.css?v=13',
+  'family.css?v=1.14.13',
   'icons.js?v=1.14.3',
   'transactions.js?v=20261216',
   'transactions.css?v=1.14.3',

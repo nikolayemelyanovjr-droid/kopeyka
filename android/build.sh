@@ -15,7 +15,7 @@ cp "$root/app-icon-192.png" "$work/res/drawable-nodpi/kopeyka.png"
 site_files=(
     index.html app.js amount-privacy.js section-swipe.js overview.js charts.js finance.js icons.js reports.js transactions.js usage.js usage-panel.js sw.js
     sync-ledger.js sync-cloud.js sync-panel.js sync.css
-    account-scope.js account-config.js account-auth.js account-sync.js account-panel.js account-avatar.js account.css
+    account-scope.js account-config.js account-auth.js account-sync.js wallet-transport.js wallet-upload.js account-panel.js account-avatar.js account.css
     family-sync.js family-realtime.js family-panel.js family.css
     styles.css christmas.css christmas.js reports.css transactions.css manifest.webmanifest
     kopeyka-coins.svg app-icon.svg
@@ -27,7 +27,7 @@ cp -R "$root/fonts" "$work/assets/site/"
     -J "$work/gen" -I "$ANDROID_JAR" -S "$work/res" -A "$work/assets" -F "$work/package.apk"
 generated="$work/gen/ru/kopeyka/finance"
 python3 "$root/android/configure_backend.py" "$work/assets/site/account-config.js" "$generated/AccountBackend.java"
-src=("$root/android/src/ru/kopeyka/finance/MainActivity.java" "$generated/R.java" "$generated/AccountBackend.java")
+src=("$root/android/src/ru/kopeyka/finance/MainActivity.java" "$root/android/src/ru/kopeyka/finance/WalletTransport.java" "$generated/R.java" "$generated/AccountBackend.java")
 boot_classpath="$ANDROID_JAR:$BUILD_TOOLS/core-lambda-stubs.jar"
 if [[ -n "${ECJ_JAR:-}" ]]; then
     java -jar "$ECJ_JAR" -nowarn -8 -encoding UTF-8 -bootclasspath "$boot_classpath" -d "$work/classes" "${src[@]}"

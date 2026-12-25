@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Process;
 import android.webkit.ValueCallback;
+import android.webkit.JsPromptResult;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -39,6 +40,7 @@ public final class MainActivity extends Activity {
     private static final String HOME_URL = "https://" + HOST + "/index.html";
     private static final List<String> IMAGE_TYPES = Arrays.asList("image/jpeg", "image/png", "image/webp");
     private WebView web;
+    private final WalletTransport walletTransport = new WalletTransport(this);
     private PhotoRequest pendingPhoto;
     private int photoSequence;
 
@@ -94,7 +96,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean isAppPage(WebView view) {
+    boolean isAppPage(WebView view) {
         if (view == null || view != web || view.getUrl() == null) return false;
         Uri page = Uri.parse(view.getUrl());
         return hasOrigin(page, HOST)
@@ -116,6 +118,27 @@ public final class MainActivity extends Activity {
     }
 
     private final class PhotoChooser extends WebChromeClient {
+        @Override
+        public boolean onJsPrompt(WebView view, String url, String message, String data, JsPromptResult result) {
+            if (!WalletTransport.REQUEST.equals(message) && !WalletTransport.CANCEL.equals(message)) {
+                return super.onJsPrompt(view, url, message, data, result);
+            }
+            Uri page = Uri.parse(url == null ? "" : url);
+            if (!isAppPage(view) || !hasOrigin(page, HOST)
+                || !("/index.html".equals(page.getEncodedPath()) || "/".equals(page.getEncodedPath()))) {
+                result.cancel(); return true;
+            }
+            if (WalletTransport.CANCEL.equals(message)) {
+                if (data != null) walletTransport.cancel(data);
+                result.confirm("cancelled");
+            } else {
+                String state = walletTransport.start(view, data);
+                if (state == null) result.cancel();
+                else result.confirm(state);
+            }
+            return true;
+        }
+
         @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (!isAppPage(view) || params == null || params.getMode() != FileChooserParams.MODE_OPEN) {
@@ -214,6 +237,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        walletTransport.cancel(null);
         if (pendingPhoto != null) completePhoto(pendingPhoto, null);
         super.onDestroy();
     }

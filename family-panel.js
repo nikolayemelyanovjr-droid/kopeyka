@@ -363,12 +363,14 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     status.hidden = !state.uid;
     const network = status.querySelector('[data-network]');
     const freshness = status.querySelector('[data-fm-freshness]');
-    network.textContent = state.error || ({
+    network.textContent = state.error || state.progress || ({
       syncing:'Обновляем семейные данные…',offline:'Без сети',error:'Не удалось загрузить семейные данные',
       pending:'Ожидает синхронизации',ok:'Семейные данные обновляются автоматически',
     }[state.phase] || 'Проверяем семейные данные…');
     const fresh = state.phase === 'ok';
-    const label = state.lastVerifiedAt ? (fresh ? 'Обновлено: ' : 'Показаны данные на ') + checkedLabel(state.lastVerifiedAt)
+    const label = state.phase === 'partial'
+      ? (state.lastVerifiedAt ? 'Последняя полная проверка — ' + checkedLabel(state.lastVerifiedAt) : '')
+      : state.lastVerifiedAt ? (fresh ? 'Обновлено: ' : 'Показаны данные на ') + checkedLabel(state.lastVerifiedAt)
       : state.group ? 'Сохранённые данные · время последней проверки неизвестно' : '';
     if (freshness.textContent !== label) freshness.textContent = label;
     status.dataset.familyPhase = state.phase;
@@ -387,8 +389,8 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     busy=true;
     for (const button of root.querySelectorAll('button[type=submit], [data-fm=confirm], [data-fm=invite]')) button.disabled=true;
     try {
-      await work();
-      if (root.isConnected) { refresh(); tell(success); }
+      const result = await work();
+      if (root.isConnected) { refresh(); tell(result?.phase === 'partial' ? '' : success); }
     } catch (error) {
       if (root.isConnected) tell(error?.message || 'Не удалось выполнить действие. Повторите попытку.',true);
     } finally {
@@ -504,8 +506,14 @@ export function renderFamily(container, { inviteCode = '', openAccount, onInvite
     else return;
     refresh();
   });
+  // Change only the status label for each page, without rebuilding charts or forms.
+  function showProgress(event) {
+    if (root.isConnected) root.querySelector('[data-network]').textContent = event.detail;
+  }
+  window.addEventListener('kopeyka:family-progress', showProgress);
   const observer = new MutationObserver(()=>{ if(root.parentElement!==container)dispose(); });
   function dispose() {
+    window.removeEventListener('kopeyka:family-progress', showProgress);
     observer.disconnect();
     if(mounted.get(container)?.root===root)mounted.delete(container);
   }

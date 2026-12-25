@@ -99,7 +99,7 @@
 
 .fm-status [data-fm-freshness]{display:block;margin-top:3px;color:var(--muted,#5e5570);font-weight:550}
 .fm-status [data-fm-freshness]:empty{display:none}
-.fm-status[data-family-phase=error],.fm-status[data-family-phase=offline]{border-color:#d6ad84;background:#fff7eb}
+.fm-status[data-family-phase=error],.fm-status[data-family-phase=offline],.fm-status[data-family-phase=partial]{border-color:#d6ad84;background:#fff7eb}
 .fm-transfer-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
 .fm-transfer-head h3{margin:0}.fm-transfer-head p,.fm-transfer-empty{margin:6px 0;color:var(--muted,#5e5570)}
 .fm-transfer-history ul{list-style:none;padding:0;margin:10px 0 0}.fm-transfer-history li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #ece6f3}
